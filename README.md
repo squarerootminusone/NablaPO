@@ -142,6 +142,13 @@ samplers, WM mode, evaluation, policy format, extensions, and the public API ([d
   journal = {arXiv preprint arXiv:2610.41654},
   year    = {2026}
 }
+
+@article{lu2026nablaengine,
+  title   = {NablaEngine: Efficient Differentiable Simulation with Exact Gradients of Convex Soft-Contact Dynamics for Robotics},
+  author  = {Lu, Weyl and Yao, Shaoxiong and Zhu, Gao and Lai, Weijie and Chen, Yubei},
+  journal = {arXiv preprint arXiv:2612.14423},
+  year    = {2026}
+}
 ```
 
 ## 🙏 Acknowledgments

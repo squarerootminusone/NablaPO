@@ -21,6 +21,24 @@ keywords:
   - MuJoCo
 references:
   - type: article
+    title: "∇PO: Ultra-Efficient Policy Optimization Through Environment Gradients"
+    authors:
+      - family-names: Lu
+        given-names: Weyl
+      - family-names: Zhu
+        given-names: Gao
+      - family-names: Lai
+        given-names: Weijie
+      - family-names: Xia
+        given-names: Zaishuo
+      - family-names: Chen
+        given-names: Yubei
+    journal: "arXiv preprint arXiv:2611.39503"
+    year: 2026
+    identifiers:
+      - type: other
+        value: "arXiv:2611.39503"
+  - type: article
     title: "∇Mimic: Ultra-Efficient Humanoid Control with Differentiable Simulation"
     authors:
       - family-names: Lu
@@ -32,3 +50,21 @@ references:
     identifiers:
       - type: other
         value: "arXiv:2610.41654"
+  - type: article
+    title: "NablaEngine: Efficient Differentiable Simulation with Exact Gradients of Convex Soft-Contact Dynamics for Robotics"
+    authors:
+      - family-names: Lu
+        given-names: Weyl
+      - family-names: Yao
+        given-names: Shaoxiong
+      - family-names: Zhu
+        given-names: Gao
+      - family-names: Lai
+        given-names: Weijie
+      - family-names: Chen
+        given-names: Yubei
+    journal: "arXiv preprint arXiv:2612.14423"
+    year: 2026
+    identifiers:
+      - type: other
+        value: "arXiv:2612.14423"
