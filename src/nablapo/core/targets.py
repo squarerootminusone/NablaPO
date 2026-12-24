@@ -164,11 +164,12 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
         nfill = jnp.minimum(buf["count"], cfg.windows)
         n_avail = nfill * horizon * n
         if sequence is None:
-            h_flat = buf["hist"].reshape(-1, buf["hist"].shape[-1])
-            g_flat = buf["goal"].reshape(-1, buf["goal"].shape[-1])
-            tgt_flat = buf["tgt"].reshape(-1, buf["tgt"].shape[-1])
-            w_flat = buf["w"].reshape(-1)
-            symw_flat = buf["symw"].reshape(-1) if sym > 0 else None
+            n_tot = cfg.windows * horizon * n
+            h_flat = buf["hist"].reshape(n_tot, buf["hist"].shape[-1])
+            g_flat = buf["goal"].reshape(n_tot, buf["goal"].shape[-1])
+            tgt_flat = buf["tgt"].reshape(n_tot, buf["tgt"].shape[-1])
+            w_flat = buf["w"].reshape(n_tot)
+            symw_flat = buf["symw"].reshape(n_tot) if sym > 0 else None
             if mlp_raw is not None:
                 mlp_fn, norm_eps, bf16_in = mlp_raw
                 mean, var = jax.lax.stop_gradient(actor["obs_norm"])
