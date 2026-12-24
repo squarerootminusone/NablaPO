@@ -17,10 +17,24 @@ def normalize(norm, x, eps=1e-5):
     return jnp.clip((x - norm[0]) / jnp.sqrt(norm[1] + eps), -10.0, 10.0)
 
 
-def update_norm(norm, x, rate, kind="ema"):
+def update_norm(norm, x, rate, kind="ema", dp_axis=None):
     """Running mean / variance of x (rows): ema with update rate `rate`, or count = the exact running statistics of
     all rows so far (non-finite entries count as 0)."""
     m0, v0, c0 = norm
+    if dp_axis is not None:
+        if kind == "count":
+            x = jnp.where(jnp.isfinite(x), x, 0.0)
+            bc = jax.lax.psum(jnp.asarray(x.shape[0], dtype=m0.dtype), dp_axis)
+            s = jax.lax.psum(jnp.sum(x, 0), dp_axis)
+            sq = jax.lax.psum(jnp.sum(x ** 2, 0), dp_axis)
+            bm = s / jnp.maximum(bc, 1.0)
+            bv = jnp.maximum(sq / jnp.maximum(bc, 1.0) - bm ** 2, 0.0)
+            tot = c0 + bc
+            d = bm - m0
+            return (m0 + d * bc / tot, (v0 * c0 + bv * bc + d ** 2 * c0 * bc / tot) / tot, tot)
+        mean = jax.lax.pmean(x.mean(0), dp_axis)
+        sq = jax.lax.pmean((x ** 2).mean(0), dp_axis)
+        return ((1 - rate) * m0 + rate * mean, (1 - rate) * v0 + rate * jnp.maximum(sq - mean ** 2, 1e-6), c0)
     if kind == "count":
         x = jnp.where(jnp.isfinite(x), x, 0.0)
         bm, bv, bc = x.mean(0), x.var(0), x.shape[0]
@@ -42,7 +56,7 @@ def td_lambda(r, term, done, v2, gamma, lam):
     return g
 
 
-def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False):
+def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False, dp_axis=None):
     eps = cfg.norm_eps
     loss_kind = getattr(cfg, "loss", "mse")
     raw_apply = critic_apply if critic_raw is None else critic_raw
@@ -77,6 +91,11 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False):
             if full < m:
                 se = se + jnp.sum((critic_apply(c, x[full:]) - y[full:]) ** 2)
             mse = se / m
+            if dp_axis is not None:
+                mse = jax.lax.pmean(mse, dp_axis)
+                ym = jax.lax.pmean(y.mean(), dp_axis)
+                yv = jax.lax.pmean(jnp.mean((y - ym) ** 2), dp_axis)
+                return jnp.stack([mse, 1.0 - mse / (yv + 1e-12)])
             return jnp.stack([mse, 1.0 - mse / (jnp.mean((y - y.mean()) ** 2) + 1e-12)])
 
         if isinstance(eval_fit, bool):
@@ -112,6 +131,9 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False):
                 c, s = carry
                 idx = jax.lax.dynamic_slice(perm, (i * mb,), (mb,))
                 lb, g = jax.value_and_grad(loss_fn)(c, x[idx], y[idx])
+                if dp_axis is not None:
+                    g = jax.lax.pmean(g, dp_axis)
+                    lb = jax.lax.pmean(lb, dp_axis)
                 u, s = opt.update(g, s, c)
                 return (optax.apply_updates(c, u), s), lb
 

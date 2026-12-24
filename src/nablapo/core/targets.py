@@ -60,7 +60,7 @@ def update_rms_clip(u, st, k, lr_fn, lr0):
 
 
 def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_apply, opt, decay_start=0, mirror=None,
-                n_groups=1, lr_fn=None, limits=None, sequence=None, mlp_raw=None):
+                n_groups=1, lr_fn=None, limits=None, sequence=None, mlp_raw=None, dp_axis=None, dp_n=1):
     """sequence: a recurrent actor's nets.actor.make_lstm sequence function: the regression runs the memory over whole
     windows (cfg.batch // horizon of them per step) from the memory recorded at the window's start.
     mirror: the task's Mirror (hist, goal, action maps) when cfg.mirror_loss > 0; n_groups: the task's row groups
@@ -94,6 +94,8 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
         live = nrm > 0
         grp = outs.get("group")  # (H, n) row groups (learner.window.group_stats)
         med_raw = jnp.nanmedian(jnp.where(live, nrm, jnp.nan))
+        if dp_axis is not None:
+            med_raw = jax.lax.pmean(med_raw, dp_axis)
         sc = jnp.ones_like(nrm)
         if kappa > 0:
             if grp is None:
@@ -101,6 +103,8 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
             else:
                 thr = kappa * group_median(nrm.reshape(-1), live.reshape(-1), grp.reshape(-1),
                                            n_groups).reshape(nrm.shape)
+                if dp_axis is not None:
+                    thr = jax.lax.pmean(thr, dp_axis)
             thr = jnp.where(jnp.isfinite(thr), thr, jnp.inf)
             sc = jnp.minimum(1.0, thr / (nrm + 1e-30))
             g = g * sc[..., None]
@@ -109,18 +113,27 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
         # [share of live rows clipped, mean shrink over live rows, share above 100 x the median, rows zeroed]
         stats = jnp.stack([jnp.sum(cl) / nlive, jnp.sum(jnp.where(live, 1.0 - sc, 0.0)) / nlive,
                            jnp.sum(live & (nrm > 100.0 * med_raw)) / nlive, jnp.sum(nonfin).astype(g.dtype)])
+        if dp_axis is not None:
+            stats = jnp.concatenate([jax.lax.pmean(stats[:3], dp_axis), jax.lax.psum(stats[3:], dp_axis)])
         s2 = action_scale ** 2
         if grp is None:
             ss = jnp.sum(jnp.where(live[..., None], g ** 2 * s2, 0.0))
             cnt = jnp.maximum(jnp.sum(live), 1).astype(g.dtype) * g.shape[-1]
+            if dp_axis is not None:
+                ss = jax.lax.psum(ss, dp_axis)
+                cnt = jax.lax.psum(cnt, dp_axis)
             eta = delta / jnp.sqrt(ss / cnt + 1e-30)
         else:  # the step RMS of each group's rows
             rs = jnp.sum(jnp.where(live[..., None], g ** 2 * s2, 0.0), -1)
             eta = jnp.zeros_like(nrm)
             for k_ in range(n_groups):
                 m = grp == k_
+                ss_k = jnp.sum(jnp.where(m, rs, 0.0))
                 cnt = jnp.maximum(jnp.sum(live & m), 1).astype(g.dtype) * g.shape[-1]
-                eta = jnp.where(m, delta / jnp.sqrt(jnp.sum(jnp.where(m, rs, 0.0)) / cnt + 1e-30), eta)
+                if dp_axis is not None:
+                    ss_k = jax.lax.psum(ss_k, dp_axis)
+                    cnt = jax.lax.psum(cnt, dp_axis)
+                eta = jnp.where(m, delta / jnp.sqrt(ss_k / cnt + 1e-30), eta)
             eta = eta[..., None]
         a_pi = outs["a_pi"]
         w_rows = live
@@ -177,8 +190,10 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
                 if bf16_in:
                     h_norm = h_norm.astype(jnp.bfloat16)
 
+        b_loc = max(cfg.batch // dp_n, 1)
+
         def reg_seq(p, st, ka, kc):
-            m = max(cfg.batch // horizon, 1)
+            m = max(b_loc // horizon, 1)
             si = jax.random.randint(ka, (m,), 0, nfill)
             ei = jax.random.choice(kc, n, (m,), replace=m > n)
             take = lambda x: jnp.swapaxes(x[si, :, ei], 0, 1)  # noqa: E731 - (horizon, m, ...)
@@ -189,6 +204,9 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
                 err = (sequence(q, ob, m0, fr) - yb) * action_scale
                 return jnp.sum(wb * jnp.mean(err ** 2, -1)) / jnp.maximum(jnp.sum(wb), 1.0)
             lb, gr = jax.value_and_grad(lf)(p)
+            if dp_axis is not None:
+                gr = jax.lax.pmean(gr, dp_axis)
+                lb = jax.lax.pmean(lb, dp_axis)
             return step(p, st, gr), lb
 
         def step(p, st, gr):
@@ -204,7 +222,7 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
             if sequence is not None:
                 ka, _, kc = jax.random.split(kk, 3)
                 return reg_seq(p, st, ka, kc)
-            idx = jax.random.randint(kk, (cfg.batch,), 0, n_avail)
+            idx = jax.random.randint(kk, (b_loc,), 0, n_avail)
             yb, wb = tgt_flat[idx], w_flat[idx]
             if mlp_raw is not None:
                 hb = h_norm[idx]
@@ -227,6 +245,9 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
                     return loss
 
             lb, gr = jax.value_and_grad(lf)(p)
+            if dp_axis is not None:
+                gr = jax.lax.pmean(gr, dp_axis)
+                lb = jax.lax.pmean(lb, dp_axis)
             return step(p, st, gr), lb
 
         (actor, st), ls = jax.lax.scan(reg, (actor, buf["opt"]), jax.random.split(key, steps or cfg.steps))
