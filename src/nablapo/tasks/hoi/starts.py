@@ -12,6 +12,7 @@ frames are built from it): HoiTask.build checks this and raises otherwise.
 import jax
 import jax.numpy as jnp
 
+from ...so3 import qmul as _qmul
 from .geometry import ObjectSpec
 
 _STARTS = {}
@@ -27,13 +28,6 @@ def get_start(name):
     if name not in _STARTS:
         raise KeyError(f"unknown start sampler {name!r}; registered: {sorted(_STARTS)}")
     return _STARTS[name]
-
-
-def _qmul(p, q):
-    w1, x1, y1, z1 = p
-    w2, x2, y2, z2 = q
-    return jnp.stack([w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-                      w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2])
 
 
 def perturb(env, key, q, v):

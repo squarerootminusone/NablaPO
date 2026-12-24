@@ -118,31 +118,12 @@ def _per_clip(values, n):
     return np.asarray(v, np.float32)
 
 
+from ...so3 import qconj as _qconj, qmul as _qmul, quat_to_rotvec as _quat_to_rotvec, rotvec_to_quat as _rotvec_to_quat
+
+
 def grav_b(R):
     """Gravity direction in the frame of rotations R (B, 3, 3)."""
     return -R[:, 2, :]
-
-
-def _rotvec_to_quat(r):
-    ang = jnp.sqrt(jnp.sum(r * r, -1, keepdims=True) + 1e-12)
-    return jnp.concatenate([jnp.cos(ang / 2), r / ang * jnp.sin(ang / 2)], -1)
-
-
-def _qmul(a, b):
-    w1, x1, y1, z1 = (a[..., i] for i in range(4))
-    w2, x2, y2, z2 = (b[..., i] for i in range(4))
-    return jnp.stack([w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-                      w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2], -1)
-
-
-def _qconj(q):
-    return q * jnp.asarray([1.0, -1.0, -1.0, -1.0])
-
-
-def _quat_to_rotvec(q):
-    q = q * jnp.where(q[..., :1] < 0, -1.0, 1.0)
-    s = jnp.sqrt(jnp.sum(q[..., 1:] ** 2, -1, keepdims=True) + 1e-12)
-    return q[..., 1:] / s * 2.0 * jnp.arctan2(s, q[..., :1])
 
 
 class HoiEnv:

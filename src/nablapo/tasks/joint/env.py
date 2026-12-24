@@ -24,6 +24,7 @@ from mujoco import mjx
 
 from ...core.tree import tree_where
 from ..api import ObsLayout, Segment
+from ..g1.env_base import G1EnvMixin
 from ..joystick import env as jsenv
 from ..tracking import env as trenv
 
@@ -81,7 +82,7 @@ class FamilyView:
         return h, joint_goal(g, z, jnp.zeros(g.shape[:-1]))
 
 
-class JointEnv:
+class JointEnv(G1EnvMixin):
     wm_state = None
 
     def __init__(self, tr, js, share, bin_size):
@@ -234,11 +235,3 @@ class JointEnv:
     def restore(self, c):
         s = self.js.restore(c)
         return State(s.dx, c["index"], c["ep"], c["hist"], c["prev_a"], c["xi"], c["key"], c["mode"])
-
-    def select_probe(self, states, key):
-        k2, k3 = jax.random.split(key)
-        n = states.index.shape[0]
-        q = states.dx.qpos + 0.01 * jax.random.normal(k2, states.dx.qpos.shape)
-        v = states.dx.qvel + 0.1 * jax.random.normal(k3, states.dx.qvel.shape)
-        s_a = jax.vmap(self.finish_physics)(states, jnp.zeros((n, self.nu)), q, v, states.dx.qacc_warmstart)
-        return s_a, jax.vmap(self.restore)(self.compact(states))

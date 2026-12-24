@@ -78,18 +78,7 @@ def _model():
     return _M
 
 
-def _axis_quat(axis, ang):  # (n,) angles [rad] -> (n, 4) wxyz
-    q = np.zeros((len(ang), 4))
-    q[:, 0] = np.cos(ang / 2)
-    q[:, 1 + axis] = np.sin(ang / 2)
-    return q
-
-
-def _qmul(a, b):
-    w1, x1, y1, z1 = a.T
-    w2, x2, y2, z2 = b.T
-    return np.stack([w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-                     w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2], 1)
+from ...so3 import np_axis_quat as _axis_quat, np_qmul as _qmul
 
 
 def read_raw(text):

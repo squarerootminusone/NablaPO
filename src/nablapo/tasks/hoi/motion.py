@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from ...data import cache_dir, sha256
+from ...so3 import np_qmul as _quat_mul, np_quat_log_vec as _quat_log_vec
 
 FIELDS = ("qpos", "qvel")
 
@@ -50,21 +51,6 @@ def omni_to_mj(q):
     """OmniRetarget qpos (T, 43) -> MuJoCo's layout: base [x y z qw qx qy qz], joints, object [x y z qw qx qy qz]."""
     q = np.asarray(q, np.float64)
     return np.concatenate([q[:, 4:7], q[:, 0:4], q[:, 7:36], q[:, 40:43], q[:, 36:40]], 1)
-
-
-def _quat_mul(a, b):
-    w1, x1, y1, z1 = np.moveaxis(a, -1, 0)
-    w2, x2, y2, z2 = np.moveaxis(b, -1, 0)
-    return np.stack([w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
-                     w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2], -1)
-
-
-def _quat_log_vec(q):
-    q = q * np.sign(q[..., :1] + 1e-12)
-    v = q[..., 1:]
-    s = np.linalg.norm(v, axis=-1, keepdims=True)
-    ang = 2 * np.arctan2(s, q[..., :1])
-    return np.where(s > 1e-9, v / np.maximum(s, 1e-12) * ang, 2 * v)
 
 
 def resample(qpos, fps, dt=0.02):

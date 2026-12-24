@@ -32,6 +32,7 @@ from mujoco.mjx._src import smooth
 from ..api import ObsLayout, Segment
 from ..g1 import dr as g1dr
 from ..g1 import model as g1
+from ..g1.env_base import G1EnvMixin
 from ..tracking.env import gravity_b, yaw_quat
 from . import gait
 
@@ -110,7 +111,7 @@ class Mirror:
         return self.joints(a)
 
 
-class JoystickEnv:
+class JoystickEnv(G1EnvMixin):
     TABLES = ("arm_ramp", "eval_cmd")
     wm_state = "qpos_qvel"
 
@@ -650,14 +651,6 @@ class JoystickEnv:
         dx = self.d0.replace(qpos=c["qpos"], qvel=c["qvel"], qacc_warmstart=c["qacc_warmstart"])
         dx = self._post(self.model_for(c["xi"]), dx)
         return State(dx, c["index"], c["ep"], c["hist"], c["prev_a"], c["xi"], c["key"])
-
-    def select_probe(self, states, key):
-        k2, k3 = jax.random.split(key)
-        n = states.index.shape[0]
-        q = states.dx.qpos + 0.01 * jax.random.normal(k2, states.dx.qpos.shape)
-        v = states.dx.qvel + 0.1 * jax.random.normal(k3, states.dx.qvel.shape)
-        s_a = jax.vmap(self.finish_physics)(states, jnp.zeros((n, self.nu)), q, v, states.dx.qacc_warmstart)
-        return s_a, jax.vmap(self.restore)(self.compact(states))
 
     # ---------------------------------------------------------------- WM mode (batched over envs)
     @property

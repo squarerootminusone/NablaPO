@@ -30,6 +30,7 @@ from mujoco.mjx._src import smooth
 
 from ..api import ObsLayout, Segment
 from ..g1 import model as g1
+from ..g1.env_base import G1EnvMixin
 
 BODIES = (
     "pelvis", "left_hip_roll_link", "left_knee_link", "left_ankle_roll_link",
@@ -65,31 +66,11 @@ class State(NamedTuple):
     key: jnp.ndarray
 
 
-def yaw_quat(q):
-    w, x, y, z = q[0], q[1], q[2], q[3]
-    yaw = jnp.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
-    return jnp.array([jnp.cos(yaw / 2), 0.0, 0.0, jnp.sin(yaw / 2)])
-
-
-def quat_angle_sq(q1, q2):
-    """Squared rotation angle between unit quaternions, with a finite gradient at zero."""
-    e = mjm.quat_mul(q1, mjm.quat_inv(q2))
-    vn = jnp.sqrt(jnp.sum(e[1:] ** 2) + 1e-12)
-    return (2.0 * jnp.arctan2(vn, jnp.abs(e[0]))) ** 2
+from ...so3 import heading as yaw_quat, np_rotate_inv as _np_rotate_inv, quat_angle_sq
 
 
 def gravity_b(q):
     return mjm.rotate(jnp.array([0.0, 0.0, -1.0]), mjm.quat_inv(q))
-
-
-def _np_rotate_inv(q, v):
-    w, x, y, z = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
-    r = np.stack([
-        np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], -1),
-        np.stack([2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], -1),
-        np.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], -1),
-    ], -2)
-    return np.einsum("...ji,...j->...i", r, v)
 
 
 def goal_features(lib, q0):
@@ -105,7 +86,7 @@ def goal_features(lib, q0):
                            lib.qvel[:, 3:6] * SCALE["ang_vel"], lin_h, lib.qpos[:, 2:3]], axis=1).astype(np.float32)
 
 
-class TrackingEnv:
+class TrackingEnv(G1EnvMixin):
     TABLES = ("ref_qpos", "ref_qvel", "ref_body_pos", "ref_body_quat", "ref_body_lin", "ref_body_ang", "ref_last",
               "goal_feat")
     wm_state = "qpos_qvel"
@@ -466,16 +447,6 @@ class TrackingEnv:
         dx = self._post(self.model_for(c["xi"]), dx)
         return State(dx, c["index"], c["ep"], c["hist"], c["prev_a"], c["xi"], c["key"])
 
-    def select_probe(self, states, key):
-        """(the states after a post-physics update at perturbed qpos / qvel, the states rebuilt from compact rows):
-        leaves equal in all of them and across envs are never written by a step and may be skipped by selects."""
-        k2, k3 = jax.random.split(key)
-        n = states.index.shape[0]
-        q = states.dx.qpos + 0.01 * jax.random.normal(k2, states.dx.qpos.shape)
-        v = states.dx.qvel + 0.1 * jax.random.normal(k3, states.dx.qvel.shape)
-        s_a = jax.vmap(self.finish_physics)(states, jnp.zeros((n, self.nu)), q, v, states.dx.qacc_warmstart)
-        return s_a, jax.vmap(self.restore)(self.compact(states))
-
     # ---------------------------------------------------------------- WM mode (batched over envs)
     @property
     def wm_ctx_dim(self):
@@ -705,13 +676,7 @@ class CompactTrackingEnv(TrackingEnv):
     def reward(self, prev, state, action):
         return jax.vmap(super().reward)(prev, state, action, self.ref_bodies(state.index))
 
+    _batched_restore = True
+
     def restore(self, c):
         return jax.vmap(super().restore)(c)
-
-    def select_probe(self, states, key):
-        k2, k3 = jax.random.split(key)
-        n = states.index.shape[0]
-        q = states.dx.qpos + 0.01 * jax.random.normal(k2, states.dx.qpos.shape)
-        v = states.dx.qvel + 0.1 * jax.random.normal(k3, states.dx.qvel.shape)
-        s_a = jax.vmap(self.finish_physics)(states, jnp.zeros((n, self.nu)), q, v, states.dx.qacc_warmstart)
-        return s_a, self.restore(self.compact(states))

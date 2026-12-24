@@ -38,7 +38,7 @@
     {"prefix": "configs/",              "sub": "configs"}
   ],
   "scopes": [
-    {"v": "framework", "label": "framework", "prefixes": ["src/nablapo/core/", "src/nablapo/nets/", "src/nablapo/policy/", "src/nablapo/config/", "src/nablapo/eval/", "src/nablapo/samplers/", "src/nablapo/wm/", "src/nablapo/cli/", "src/nablapo/ext/", "src/nablapo/tasks/api.py", "src/nablapo/tasks/registry.py", "src/nablapo/tasks/bench/"]},
+    {"v": "framework", "label": "framework", "prefixes": ["src/nablapo/so3.py", "src/nablapo/core/", "src/nablapo/nets/", "src/nablapo/policy/", "src/nablapo/config/", "src/nablapo/eval/", "src/nablapo/samplers/", "src/nablapo/wm/", "src/nablapo/cli/", "src/nablapo/ext/", "src/nablapo/tasks/api.py", "src/nablapo/tasks/registry.py", "src/nablapo/tasks/bench/"]},
     {"v": "all",       "label": "All Code",  "prefixes": []},
     {"v": "tasks",     "label": "tasks+cfg", "prefixes": ["src/nablapo/tasks/", "configs/"]}
   ],
