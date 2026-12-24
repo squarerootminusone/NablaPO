@@ -9,12 +9,11 @@ from .windows import batched
 
 
 def init_replay(env, cstate, rows):
-    """A replay of `rows` copies of the collector states, with only those counted as filled.
-    Returns (pool, ptr) with ptr = [write position, number of filled entries]."""
+    """A replay of `rows` copies of the collector states shaped (rows, nc, ...), with only the first row counted as
+    filled. Returns (pool, ptr) with ptr = [write row, number of filled entries]."""
     nc = cstate.index.shape[0]
-    psize = rows * nc
-    pool = jax.tree_util.tree_map(lambda x: jnp.tile(x, (rows,) + (1,) * (x.ndim - 1)), env.compact(cstate))
-    return pool, jnp.array([nc % psize, nc], jnp.int32)
+    pool = jax.tree_util.tree_map(lambda x: jnp.tile(x[None], (rows,) + (1,) * x.ndim), env.compact(cstate))
+    return pool, jnp.array([1 % rows, nc], jnp.int32)
 
 
 def make_collect(env, cfg, max_ep, actor_apply, sample_resets, skip=None, wmodel=None, exams=None):
@@ -48,10 +47,10 @@ def make_collect(env, cfg, max_ep, actor_apply, sample_resets, skip=None, wmodel
             ex, done, ex_new = exams.step(f, ex, s2, term, done)
             s_next = select(done, exams.resets(k3, probs, tables, ex, ex_new, f), s2, skip)
             s_next = exams.clamp(s_next, ex)
-        psize = pool["index"].shape[0]
-        pos = (ptr[0] + jnp.arange(nc)) % psize
-        pool = jax.tree_util.tree_map(lambda p, v: p.at[pos].set(v), pool, env.compact(s_next))
-        ptr = jnp.stack([(ptr[0] + nc) % psize, jnp.minimum(ptr[1] + nc, psize)])
+        rows = pool["index"].shape[0]
+        psize = rows * nc
+        pool = jax.tree_util.tree_map(lambda p, v: p.at[ptr[0]].set(v), pool, env.compact(s_next))
+        ptr = jnp.stack([(ptr[0] + 1) % rows, jnp.minimum(ptr[1] + nc, psize)])
         out = (s_next, pool, ptr, jnp.mean(term)) + ((wp, wbuf) if wmodel is not None else ())
         return out + (ex,) if ex is not None else out
 
@@ -126,7 +125,7 @@ def exam_start_pick(key, m, rows, nc, k, frac):
     col_pr = k + jnp.floor(jax.random.uniform(kp, (m,)) * jnp.maximum(nc - k, 1)).astype(jnp.int32)
     use_ex = ((u < frac) & (k > 0)) | (k >= nc)
     col = jnp.where(use_ex, jnp.minimum(col_ex, jnp.maximum(k - 1, 0)), jnp.minimum(col_pr, nc - 1))
-    return r * nc + col
+    return r, col
 
 
 def draw_starts(env, pool, ptr, n, key, tables, exam_share=None, nc=None, merge=None,
@@ -140,12 +139,16 @@ def draw_starts(env, pool, ptr, n, key, tables, exam_share=None, nc=None, merge=
     k1, k2, k3 = jax.random.split(key, 3)
     use_lv = (low_val_temp > 0.0) and (v_fn is not None) and (exam_share is None)
     m = int(n) * int(low_val_mult) if use_lv else int(n)
+    nc_ = pool["index"].shape[1]
+    n_rows = jnp.maximum(ptr[1] // nc_, 1)
     if exam_share is None:
-        pick = jax.random.randint(k1, (m,), 0, ptr[1])
+        kr, kc = jax.random.split(k1)
+        pr = jax.random.randint(kr, (m,), 0, n_rows)
+        pc = jax.random.randint(kc, (m,), 0, nc_)
     else:
-        pick = exam_start_pick(k1, m, ptr[1] // nc, nc, tables["sampler/ex_k"], exam_share)
+        pr, pc = exam_start_pick(k1, m, n_rows, nc_, tables["sampler/ex_k"], exam_share)
     e = env.bind(tables)
-    rows = jax.tree_util.tree_map(lambda x: x[pick], pool)
+    rows = jax.tree_util.tree_map(lambda x: x[pr, pc], pool)
     if merge is not None:
         rows = merge(rows, jax.random.fold_in(k1, 23), tables)
     start = e.restore(rows) if getattr(e, "batched", False) else jax.vmap(e.restore)(rows)

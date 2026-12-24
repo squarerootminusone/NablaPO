@@ -42,7 +42,7 @@ def td_lambda(r, term, done, v2, gamma, lam):
     return g
 
 
-def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None):
+def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False):
     eps = cfg.norm_eps
     loss_kind = getattr(cfg, "loss", "mse")
     raw_apply = critic_apply if critic_raw is None else critic_raw
@@ -56,12 +56,15 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None):
     if late:
         assert 1 <= cfg.epochs_late[0] <= cfg.epochs, "learner.critic.epochs_late: 1 <= E <= epochs"
 
-    def fit(critic, st, cnorm, outs, key, ep_live=None):
-        """ep_live: with cfg.epochs_late the live epoch count (int32 scalar; epochs >= it are skipped)."""
+    def fit(critic, st, cnorm, outs, key, ep_live=None, eval_fit=True):
+        """ep_live: with cfg.epochs_late the live epoch count (int32 scalar; epochs >= it are skipped).
+        eval_fit: bool (or traced scalar bool); when false skips the two logging-only quality() passes."""
         c_in, st_in = critic, st
         tgt = td_lambda(outs["r"], outs["term"], outs["done"], outs["v2"], gamma, cfg.lam)
         xs = outs["cobs_pre" if cfg.state == "pre" else "cobs"]
         x = normalize(cnorm, xs.reshape(-1, xs.shape[-1]), eps)
+        if bf16_x:
+            x = x.astype(jnp.bfloat16)
         y = tgt.reshape(-1)
         m = x.shape[0]
         mb = m // cfg.minibatches
@@ -76,7 +79,10 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None):
             mse = se / m
             return jnp.stack([mse, 1.0 - mse / (jnp.mean((y - y.mean()) ** 2) + 1e-12)])
 
-        q0 = quality(critic)
+        if isinstance(eval_fit, bool):
+            q0 = quality(critic) if eval_fit else jnp.zeros(2, jnp.float32)
+        else:
+            q0 = jax.lax.cond(eval_fit, quality, lambda _: jnp.zeros(2, jnp.float32), critic)
 
         if loss_kind == "mse":
             def loss_fn(c, xb, yb):
@@ -133,7 +139,11 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None):
             ok = fin & (loss < cfg.skip_loss)
             critic = jax.tree_util.tree_map(lambda a, b: jnp.where(ok, a, b), critic, c_in)
             st = jax.tree_util.tree_map(lambda a, b: jnp.where(ok, a, b), st, st_in)
-        q = jnp.concatenate([q0, quality(critic)])[jnp.array([0, 2, 1, 3])]
+        if isinstance(eval_fit, bool):
+            q1 = quality(critic) if eval_fit else jnp.zeros(2, jnp.float32)
+        else:
+            q1 = jax.lax.cond(eval_fit, quality, lambda _: jnp.zeros(2, jnp.float32), critic)
+        q = jnp.concatenate([q0, q1])[jnp.array([0, 2, 1, 3])]
         if guard:
             q = jnp.concatenate([q, (~ok).astype(q.dtype)[None]])
         return critic, st, loss, tgt, q

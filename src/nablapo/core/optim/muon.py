@@ -1,6 +1,9 @@
 """Muon on the actor's hidden matrices (optax.contrib.muon) and the muP step multipliers."""
 
+import jax
 import optax
+
+_NS_PREC = {"bfloat16": "bfloat16", "tf32": "tensorfloat32", "fp32": "highest"}
 
 
 def actor_dims(params):
@@ -12,11 +15,20 @@ def actor_dims(params):
     return {k: (mlp(v) if k in ("enc", "dec", "net") else None) for k, v in params.items()}
 
 
-def muon(lr, rms, b1=0.9, b2=0.95, beta=0.95, eps=1e-8):
+def muon(lr, rms, b1=0.9, b2=0.95, beta=0.95, eps=1e-8, ns_precision="bfloat16"):
     """optax.contrib.muon with Adam (b1, b2, Nesterov) on the non-hidden parameters; the Muon step is scaled to RMS
-    x lr (consistent_rms)."""
-    return optax.contrib.muon(lr, adam_learning_rate=lr, beta=beta, adam_b1=b1, adam_b2=b2, eps=eps,
+    x lr (consistent_rms). ns_precision controls the matmul precision used inside Newton-Schulz orthogonalisation."""
+    base = optax.contrib.muon(lr, adam_learning_rate=lr, beta=beta, adam_b1=b1, adam_b2=b2, eps=eps,
                               consistent_rms=rms, muon_weight_dimension_numbers=actor_dims)
+    p = _NS_PREC[ns_precision]
+    if p == "highest":
+        return base
+
+    def update(g, st, params=None):
+        with jax.default_matmul_precision(p):
+            return base.update(g, st, params)
+
+    return optax.GradientTransformation(base.init, update)
 
 
 def _mup_layers(u, base, muon_hidden):

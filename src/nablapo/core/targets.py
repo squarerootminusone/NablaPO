@@ -60,7 +60,7 @@ def update_rms_clip(u, st, k, lr_fn, lr0):
 
 
 def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_apply, opt, decay_start=0, mirror=None,
-                n_groups=1, lr_fn=None, limits=None, sequence=None):
+                n_groups=1, lr_fn=None, limits=None, sequence=None, mlp_raw=None):
     """sequence: a recurrent actor's nets.actor.make_lstm sequence function: the regression runs the memory over whole
     windows (cfg.batch // horizon of them per step) from the memory recorded at the window's start.
     mirror: the task's Mirror (hist, goal, action maps) when cfg.mirror_loss > 0; n_groups: the task's row groups
@@ -93,10 +93,11 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
         nrm = jnp.sqrt(jnp.sum(g ** 2, -1))
         live = nrm > 0
         grp = outs.get("group")  # (H, n) row groups (learner.window.group_stats)
+        med_raw = jnp.nanmedian(jnp.where(live, nrm, jnp.nan))
         sc = jnp.ones_like(nrm)
         if kappa > 0:
             if grp is None:
-                thr = kappa * jnp.nanmedian(jnp.where(live, nrm, jnp.nan))
+                thr = kappa * med_raw
             else:
                 thr = kappa * group_median(nrm.reshape(-1), live.reshape(-1), grp.reshape(-1),
                                            n_groups).reshape(nrm.shape)
@@ -105,7 +106,6 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
             g = g * sc[..., None]
         cl = live & (sc < 1.0)
         nlive = jnp.maximum(jnp.sum(live), 1)
-        med_raw = jnp.nanmedian(jnp.where(live, nrm, jnp.nan))
         # [share of live rows clipped, mean shrink over live rows, share above 100 x the median, rows zeroed]
         stats = jnp.stack([jnp.sum(cl) / nlive, jnp.sum(jnp.where(live, 1.0 - sc, 0.0)) / nlive,
                            jnp.sum(live & (nrm > 100.0 * med_raw)) / nlive, jnp.sum(nonfin).astype(g.dtype)])
@@ -144,15 +144,37 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
                 sh = outs["a_shift"] if "a_shift" in outs else 0.0
                 tgt = jnp.clip(tgt, limits[0] - sh, limits[1] - sh)
             stats = jnp.concatenate([stats, jnp.sqrt(jnp.mean(((a_an - a_pi) * action_scale) ** 2))[None]])
-        j = buf["count"] % cfg.windows
-        buf = {**buf, "hist": buf["hist"].at[j].set(outs["hist"]), "goal": buf["goal"].at[j].set(outs["goal"]),
-               "tgt": buf["tgt"].at[j].set(tgt), "w": buf["w"].at[j].set(w_rows.astype(g.dtype)),
-               "count": buf["count"] + 1, "it": buf["it"] + 1}
-        if sym > 0:
-            buf["symw"] = buf["symw"].at[j].set(outs["symw"])
-        if sequence is not None:  # the steps that start an episode inside the window
-            buf["fresh"] = buf["fresh"].at[j, 1:].set(outs["done"][:-1])
+        if cfg.windows == 1:
+            buf = {**buf, "hist": outs["hist"][None], "goal": outs["goal"][None],
+                   "tgt": tgt[None], "w": w_rows.astype(g.dtype)[None],
+                   "count": buf["count"] + 1, "it": buf["it"] + 1}
+            if sym > 0:
+                buf["symw"] = outs["symw"][None]
+            if sequence is not None:
+                buf["fresh"] = jnp.zeros((1, horizon, n), bool).at[0, 1:].set(outs["done"][:-1])
+        else:
+            j = buf["count"] % cfg.windows
+            buf = {**buf, "hist": buf["hist"].at[j].set(outs["hist"]), "goal": buf["goal"].at[j].set(outs["goal"]),
+                   "tgt": buf["tgt"].at[j].set(tgt), "w": buf["w"].at[j].set(w_rows.astype(g.dtype)),
+                   "count": buf["count"] + 1, "it": buf["it"] + 1}
+            if sym > 0:
+                buf["symw"] = buf["symw"].at[j].set(outs["symw"])
+            if sequence is not None:  # the steps that start an episode inside the window
+                buf["fresh"] = buf["fresh"].at[j, 1:].set(outs["done"][:-1])
         nfill = jnp.minimum(buf["count"], cfg.windows)
+        n_avail = nfill * horizon * n
+        if sequence is None:
+            h_flat = buf["hist"].reshape(-1, buf["hist"].shape[-1])
+            g_flat = buf["goal"].reshape(-1, buf["goal"].shape[-1])
+            tgt_flat = buf["tgt"].reshape(-1, buf["tgt"].shape[-1])
+            w_flat = buf["w"].reshape(-1)
+            symw_flat = buf["symw"].reshape(-1) if sym > 0 else None
+            if mlp_raw is not None:
+                mlp_fn, norm_eps, bf16_in = mlp_raw
+                mean, var = jax.lax.stop_gradient(actor["obs_norm"])
+                h_norm = jnp.clip((h_flat.astype(jnp.float32) - mean) * jax.lax.rsqrt(var + norm_eps), -10.0, 10.0)
+                if bf16_in:
+                    h_norm = h_norm.astype(jnp.bfloat16)
 
         def reg_seq(p, st, ka, kc):
             m = max(cfg.batch // horizon, 1)
@@ -178,24 +200,30 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
 
         def reg(carry, kk):
             p, st = carry
-            ka, kb, kc = jax.random.split(kk, 3)
             if sequence is not None:
+                ka, _, kc = jax.random.split(kk, 3)
                 return reg_seq(p, st, ka, kc)
-            si = jax.random.randint(ka, (cfg.batch,), 0, nfill)
-            ti = jax.random.randint(kb, (cfg.batch,), 0, horizon)
-            ei = jax.random.randint(kc, (cfg.batch,), 0, n)
-            hb, gb = buf["hist"][si, ti, ei].astype(jnp.float32), buf["goal"][si, ti, ei].astype(jnp.float32)
-            yb, wb = buf["tgt"][si, ti, ei], buf["w"][si, ti, ei]
+            idx = jax.random.randint(kk, (cfg.batch,), 0, n_avail)
+            yb, wb = tgt_flat[idx], w_flat[idx]
+            if mlp_raw is not None:
+                hb = h_norm[idx]
 
-            def lf(q):
-                out = actor_apply(q, hb, gb)
-                err = (out - yb) * action_scale
-                loss = jnp.sum(wb * jnp.mean(err ** 2, -1)) / jnp.maximum(jnp.sum(wb), 1.0)
-                if sym > 0:  # pi(o) = M pi(M o); both sides get the gradient
-                    ws = wb * buf["symw"][si, ti, ei]
-                    d = (out - mirror.action(actor_apply(q, mirror.hist(hb), mirror.goal(gb)))) * action_scale
-                    loss = loss + sym * jnp.sum(ws * jnp.mean(d ** 2, -1)) / jnp.maximum(jnp.sum(ws), 1.0)
-                return loss
+                def lf(q):
+                    out = mlp_fn(q["net"], hb)
+                    err = (out - yb) * action_scale
+                    return jnp.sum(wb * jnp.mean(err ** 2, -1)) / jnp.maximum(jnp.sum(wb), 1.0)
+            else:
+                hb, gb = h_flat[idx].astype(jnp.float32), g_flat[idx].astype(jnp.float32)
+
+                def lf(q):
+                    out = actor_apply(q, hb, gb)
+                    err = (out - yb) * action_scale
+                    loss = jnp.sum(wb * jnp.mean(err ** 2, -1)) / jnp.maximum(jnp.sum(wb), 1.0)
+                    if sym > 0:  # pi(o) = M pi(M o); both sides get the gradient
+                        ws = wb * symw_flat[idx]
+                        d = (out - mirror.action(actor_apply(q, mirror.hist(hb), mirror.goal(gb)))) * action_scale
+                        loss = loss + sym * jnp.sum(ws * jnp.mean(d ** 2, -1)) / jnp.maximum(jnp.sum(ws), 1.0)
+                    return loss
 
             lb, gr = jax.value_and_grad(lf)(p)
             return step(p, st, gr), lb

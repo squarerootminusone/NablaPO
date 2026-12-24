@@ -92,7 +92,7 @@ def termination_penalty(hazard, thresholds, weight, offsets, dt):
 
 def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre=False, record_obs=False,
                 remat_policy=None, skip=None, eps=1e-5, wmodel=None, record_aux=False, record_sym=False,
-                record_shift=False):
+                record_shift=False, record_post=True):
     """The window objective: rollout(actor, critic, cnorm, start, reset_state, key, tables, probe=None, delta=None)
     -> (-J, (final state, per-step records)), J the mean over envs of the discounted window return.
 
@@ -125,6 +125,10 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
         assert len(cfg.term_penalty_offsets) == len(env.hazard_thresholds), \
             "learner.window.term_penalty_offsets: one offset per hazard feature of the task"
 
+    pre = cfg.truncation_value == "pre"
+    fast_v2 = (not cfg.trunc_value_grad) and (not cfg.contact_cut) and (not pre)
+    carry_cob = record_pre and (not pre)
+
     def rollout(actor, critic, cnorm, state, reset_state, key, tables, probe=None, delta=None, wp=None):
         f = batched(env, tables)
         e = f["env"]
@@ -133,8 +137,13 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
         if hoist:
             z_cont = act_encode(actor, e.static_goals(state.index, horizon))
             z_rst = act_encode(actor, e.static_goals(reset_state.index, horizon))
+        if carry_cob:
+            cob_init = jax.lax.stop_gradient(f["critic_obs"](state))
+            cob_rst = jax.lax.stop_gradient(f["critic_obs"](reset_state))
 
         def body(c, xs):
+            if carry_cob:
+                c, cob_cur = c[:-1], c[-1]
             if hoist:
                 xs, zc = xs
                 c, jr = c[:-1], c[-1]
@@ -172,45 +181,55 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
             term = f["terminated"](s2)
             trunc = f["truncated"](s2)
             done = term | trunc | (s2.ep >= cfg.max_episode_steps)
-            cob = f["critic_obs"](s2)
-            v2 = critic_apply(critic, normalize(cnorm, cob))
-            pre = cfg.truncation_value == "pre"
-            if pre:
-                cob_pre = f["critic_obs"](state)
-                v_pre = critic_apply(critic, normalize(cnorm, cob_pre))
-                v_gap = jax.lax.stop_gradient(v2 - v_pre)
-                v2 = jnp.where(trunc, v_pre, v2)
             r = jnp.where(jnp.isfinite(r), r, 0.0)
             r_a = r  # the actor objective's step reward (the records keep r)
             if fail_on:
                 svx = e.survival(s2, tuple(cfg.fail_tau))
                 r_a = r - tables["learner/fail_pen"] * (1.0 - jnp.where(jnp.isfinite(svx), svx, 0.0))
-            v2 = jnp.where(jnp.isfinite(v2), v2, 0.0)
-            if g_max is not None:
-                v2 = jnp.clip(v2, -g_max, g_max)
-            acc = acc + gam * surv * r_a
-            gam = gam * gamma
-            if cfg.contact_cut:  # AHAC-style: a contact event ends this env's gradient segment, as a truncation
-                cut = e.contact_cut(state, s2) & ~done
-                total = total + jnp.where(cut, acc + gam * surv * v2, 0.0)
-                acc = jnp.where(cut, 0.0, acc)
-                gam = jnp.where(cut, 1.0, gam)
-                def _cut_leaf(x):
-                    if not (hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.floating)):
-                        return x
-                    # every floating leaf must be world-major: a leaf in another layout would let gradient through
-                    assert x.ndim >= 1 and x.shape[0] == n, \
-                        f"learner.window.contact_cut: a floating state leaf of shape {x.shape} is not world-major (n={n})"
-                    return jnp.where(cut.reshape((-1,) + (1,) * (x.ndim - 1)), jax.lax.stop_gradient(x), x)
-                s2 = jax.tree_util.tree_map(_cut_leaf, s2)
-            total = total + jnp.where(done, acc + gam * surv * v2 * (1.0 - term), 0.0)
+            if fast_v2:
+                cob = jax.lax.stop_gradient(f["critic_obs"](s2))
+                acc = acc + gam * surv * r_a
+                gam = gam * gamma
+                boot_w = jnp.where(done, gam * surv * (1.0 - term), 0.0)
+                total = total + jnp.where(done, acc, 0.0)
+            else:
+                cob = f["critic_obs"](s2)
+                v2 = critic_apply(critic, normalize(cnorm, cob))
+                if pre:
+                    cob_pre = f["critic_obs"](state)
+                    v_pre = critic_apply(critic, normalize(cnorm, cob_pre))
+                    v_gap = jax.lax.stop_gradient(v2 - v_pre)
+                    v2 = jnp.where(trunc, v_pre, v2)
+                v2 = jnp.where(jnp.isfinite(v2), v2, 0.0)
+                if g_max is not None:
+                    v2 = jnp.clip(v2, -g_max, g_max)
+                acc = acc + gam * surv * r_a
+                gam = gam * gamma
+                if cfg.contact_cut:  # AHAC-style: a contact event ends this env's gradient segment, as a truncation
+                    cut = e.contact_cut(state, s2) & ~done
+                    total = total + jnp.where(cut, acc + gam * surv * v2, 0.0)
+                    acc = jnp.where(cut, 0.0, acc)
+                    gam = jnp.where(cut, 1.0, gam)
+                    def _cut_leaf(x):
+                        if not (hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.floating)):
+                            return x
+                        # every floating leaf must be world-major: a leaf in another layout would let gradient through
+                        assert x.ndim >= 1 and x.shape[0] == n, \
+                            f"learner.window.contact_cut: a floating state leaf of shape {x.shape} is not world-major (n={n})"
+                        return jnp.where(cut.reshape((-1,) + (1,) * (x.ndim - 1)), jax.lax.stop_gradient(x), x)
+                    s2 = jax.tree_util.tree_map(_cut_leaf, s2)
+                total = total + jnp.where(done, acc + gam * surv * v2 * (1.0 - term), 0.0)
             if cfg.mask_after_done:
                 surv = jnp.where(done, 0.0, surv)
             acc = jnp.where(done, 0.0, acc)
             gam = jnp.where(done, 1.0, gam)
             s_next = select(done, reset_state, s2, skip)
             out = dict(cobs=jax.lax.stop_gradient(cob), r=jax.lax.stop_gradient(r), term=term, done=done,
-                       v2=jax.lax.stop_gradient(v2), index=s2.index, terms=jax.lax.stop_gradient(terms))
+                       index=s2.index, terms=jax.lax.stop_gradient(terms))
+            if fast_v2:
+                out["_boot_w"] = jax.lax.stop_gradient(boot_w)
+            else:
+                out["v2"] = jax.lax.stop_gradient(v2)
             if cfg.contact_cut:
                 out["cut"] = cut
             if pre:
@@ -218,7 +237,7 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
             if record_aux and hasattr(e, "aux_record"):
                 out["aux"] = jax.lax.stop_gradient(e.aux_record(s2))
             if record_pre:
-                out["cobs_pre"] = jax.lax.stop_gradient(cob_pre if pre else f["critic_obs"](state))
+                out["cobs_pre"] = cob_cur if carry_cob else jax.lax.stop_gradient(cob_pre)
             if record_obs:
                 out["hist"] = jax.lax.stop_gradient(hist).astype(jnp.bfloat16)
                 out["goal"] = jax.lax.stop_gradient(goal).astype(jnp.bfloat16)
@@ -231,10 +250,14 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
                 out["symw"] = jax.lax.stop_gradient(jax.vmap(e.mirror_weight)(state))
             if grouped:
                 out["group"] = grp
+            nxt_c = (s_next, acc, gam, total, surv)
             if hoist:  # steps since the env's last reset (-1: not reset in this window)
                 jr = jnp.where(done, 0, jnp.where(jr >= 0, jr + 1, -1))
-                return (s_next, acc, gam, total, surv, jr), out
-            return (s_next, acc, gam, total, surv), out
+                nxt_c = nxt_c + (jr,)
+            if carry_cob:
+                cob_next = jnp.where(done[:, None], cob_rst, jax.lax.stop_gradient(cob))
+                nxt_c = nxt_c + (cob_next,)
+            return nxt_c, out
 
         step_fn = jax.checkpoint(body, policy=remat_policy) if cfg.remat else body
         init = (state, jnp.zeros(n), jnp.ones(n), jnp.zeros(n), jnp.ones(n))
@@ -242,7 +265,23 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
         xs = (keys, delta) if delta is not None else keys
         if hoist:
             init, xs = init + (jnp.full(n, -1, jnp.int32),), (xs, z_cont)
+        if carry_cob:
+            init = init + (cob_init,)
         (state, acc, gam, total, surv, *_), outs = jax.lax.scan(step_fn, init, xs)
+        if fast_v2:
+            cob_seq = outs["cobs"]
+            H_, n_, d_ = cob_seq.shape
+            tot_rows = H_ * n_
+            chunks = 4 if tot_rows >= 4096 and tot_rows % 4 == 0 else H_
+            v2 = jax.lax.map(lambda c: critic_apply(critic, normalize(cnorm, c)),
+                             cob_seq.reshape(chunks, tot_rows // chunks, d_)).reshape(H_, n_)
+            v2 = jax.lax.stop_gradient(jnp.where(jnp.isfinite(v2), v2, 0.0))
+            if g_max is not None:
+                v2 = jnp.clip(v2, -g_max, g_max)
+            total = total + jnp.sum(outs.pop("_boot_w") * v2, axis=0)
+            outs["v2"] = v2
+        if not record_post:
+            outs.pop("cobs", None)
         v_h = V(state)
         if not cfg.restart_value:  # an env whose episode ended at the last step adds no value of its new episode
             v_h = jnp.where(outs["done"][-1], 0.0, v_h)

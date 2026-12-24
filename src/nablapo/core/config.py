@@ -51,6 +51,10 @@ class WindowConfig:
                                               "the exact Jacobians; the critic's reward stays r; empty: off", bitwise=True)
     fail_tau: tuple[float, ...] = opt((0.02, 0.04), "temperatures of the smooth survival of fail_penalty (positions, "
                                                     "angles)", bitwise=True)
+    trunc_value_grad: bool = opt(False, "backpropagate through the critic at mid-window truncations inside the scan; "
+                                        "false evaluates mid-window bootstrap values in one batched post-scan pass "
+                                        "with stop_gradient (the horizon value V(s_H) always keeps full gradient)",
+                                 bitwise=True)
 
 
 @dataclass(frozen=True)
@@ -195,6 +199,9 @@ class OptimConfig:
                                "actor optimizer and the action-target regression, with the step scaled to this RMS "
                                "(consistent_rms); the other actor parameters use Adam with Nesterov momentum; 0: Adam",
                           min=0.0, bitwise=True)
+    muon_precision: str = opt("bfloat16", "matmul precision for Muon's Newton-Schulz orthogonalisation: bfloat16 "
+                                          "(bf16 Tensor Cores with fp32 accumulation), tf32, or fp32",
+                              choices=("bfloat16", "tf32", "fp32"), bitwise=True)
     mup_scale: bool = opt(False, "muP step multipliers: Adam-handled hidden and output matrices step x mup_base / fan_in "
                                  "(input matrices, biases, normalisation parameters and Muon-handled matrices x1), in "
                                  "the actor, regression and critic optimizers", bitwise=True)

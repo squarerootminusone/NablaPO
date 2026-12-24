@@ -94,8 +94,9 @@ class BenchEnv:
         return r, {"reward": r}
 
     def terminated(self, state):
-        o = self.task.obs(state.ts)
-        return self.task.terminated(state.ts) | ~jnp.all(jnp.isfinite(o), -1)
+        ts = state.ts
+        fin = jnp.all(jnp.isfinite(ts.qpos), -1) & jnp.all(jnp.isfinite(ts.qvel), -1)
+        return self.task.terminated(ts) | ~fin
 
     def truncated(self, state):
         return state.ts.t >= self.time_limit
