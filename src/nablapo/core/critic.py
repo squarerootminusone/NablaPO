@@ -4,6 +4,8 @@ import jax
 import jax.numpy as jnp
 import optax
 
+from ..nets.critic import symlog, twohot_bins
+
 
 def init_norm(dim):
     """(mean, var, count) of a running normaliser."""
@@ -40,8 +42,12 @@ def td_lambda(r, term, done, v2, gamma, lam):
     return g
 
 
-def make_fit(cfg, gamma, critic_apply, opt):
+def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None):
     eps = cfg.norm_eps
+    loss_kind = getattr(cfg, "loss", "mse")
+    raw_apply = critic_apply if critic_raw is None else critic_raw
+    grid = twohot_bins(cfg.bins, cfg.symlog_bound) if loss_kind == "twohot" else None
+    step = float(grid[-1] - grid[0]) / (cfg.bins - 1) if grid is not None else 1.0
     """fit(critic, opt_state, cnorm, outs, key) -> (critic, opt_state, loss, targets, [mse before, after, explained
     variance before, after]): cfg.epochs x cfg.minibatches Adam steps on the window's TD(lambda) targets, fit on the
     pre- or post-transition critic input (cfg.state)."""
@@ -60,15 +66,38 @@ def make_fit(cfg, gamma, critic_apply, opt):
         m = x.shape[0]
         mb = m // cfg.minibatches
 
-        def quality(c):
-            err = critic_apply(c, x) - y
-            mse = jnp.mean(err ** 2)
+        def quality(c):  # in minibatch-sized chunks: one pass over every sample at once can exceed GPU memory
+            k = cfg.minibatches
+            full = mb * k
+            se = jnp.sum(jax.lax.map(lambda xy: jnp.sum((critic_apply(c, xy[0]) - xy[1]) ** 2),
+                                     (x[:full].reshape(k, mb, -1), y[:full].reshape(k, mb))))
+            if full < m:
+                se = se + jnp.sum((critic_apply(c, x[full:]) - y[full:]) ** 2)
+            mse = se / m
             return jnp.stack([mse, 1.0 - mse / (jnp.mean((y - y.mean()) ** 2) + 1e-12)])
 
         q0 = quality(critic)
 
-        def loss_fn(c, xb, yb):
-            return jnp.mean((critic_apply(c, xb) - yb) ** 2)
+        if loss_kind == "mse":
+            def loss_fn(c, xb, yb):
+                return jnp.mean((critic_apply(c, xb) - yb) ** 2)
+        elif loss_kind == "symlog":
+            def loss_fn(c, xb, yb):
+                return jnp.mean((raw_apply(c, xb) - symlog(yb)) ** 2)
+        elif loss_kind == "twohot":
+            def loss_fn(c, xb, yb):
+                logits = raw_apply(c, xb)
+                z = jnp.clip(symlog(yb), grid[0], grid[-1])
+                pos = (z - grid[0]) / step
+                lo = jnp.clip(jnp.floor(pos).astype(jnp.int32), 0, cfg.bins - 2)
+                hi = lo + 1
+                w_hi = jnp.clip(pos - lo, 0.0, 1.0)
+                w_lo = 1.0 - w_hi
+                logp = jax.nn.log_softmax(logits, axis=-1)
+                idx = jnp.arange(logits.shape[0])
+                return jnp.mean(-(w_lo * logp[idx, lo] + w_hi * logp[idx, hi]))
+        else:
+            raise ValueError(f"unknown critic loss {loss_kind!r}")
 
         def epoch(carry, k):
             perm = jax.random.permutation(k, m)

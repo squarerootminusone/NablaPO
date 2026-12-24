@@ -1,0 +1,62 @@
+{
+  "repo": "NablaPO",
+  "dot_colors": ["#a78bfa", "#34d399"],
+  "code_exts": [".py", ".toml"],
+  "include_prefixes": ["src/", "configs/"],
+  "exclude_prefixes": [
+    "assets/",
+    "baselines/",
+    "docs/",
+    "tests/"
+  ],
+  "exclude_exact": ["codebase_timeline.html", "docs/codebase_timeline.html"],
+  "module_roots": ["src/", ""],
+  "pkg_roots": ["src/"],
+  "default_tags": ["v0.1.0", "v0.1.1"],
+  "milestones": [
+    ["upstream-base", "7519cca"]
+  ],
+  "auto_since": "7519cca",
+  "auto_paths": ["src/", "configs/"],
+  "default_sub": "core",
+  "subsystems": [
+    {"key": "core",      "label": "core trainer",  "color": "#3b82f6", "angle": -0.90, "dist": 195},
+    {"key": "nets_pol",  "label": "nets & policy", "color": "#10b981", "angle": -1.75, "dist": 215},
+    {"key": "cfg_eval",  "label": "config & eval", "color": "#22d3ee", "angle": -2.55, "dist": 225},
+    {"key": "samplers",  "label": "samplers & wm", "color": "#a78bfa", "angle":  2.65, "dist": 230},
+    {"key": "physics",   "label": "physics/warp",  "color": "#f87171", "angle":  1.75, "dist": 235},
+    {"key": "tasks",     "label": "built-in tasks","color": "#f59e0b", "angle":  0.55, "dist": 265},
+    {"key": "configs",   "label": "configs",       "color": "#84cc16", "angle": -0.15, "dist": 250}
+  ],
+  "subsystem_rules": [
+    {"prefix": "src/nablapo/core/",     "sub": "core"},
+    {"prefixes": ["src/nablapo/nets/", "src/nablapo/policy/"], "sub": "nets_pol"},
+    {"prefixes": ["src/nablapo/config/", "src/nablapo/eval/", "src/nablapo/cli/", "src/nablapo/ext/"], "sub": "cfg_eval"},
+    {"prefixes": ["src/nablapo/samplers/", "src/nablapo/wm/"], "sub": "samplers"},
+    {"prefix": "src/nablapo/physics/",  "sub": "physics"},
+    {"prefix": "src/nablapo/tasks/",    "sub": "tasks"},
+    {"prefix": "configs/",              "sub": "configs"}
+  ],
+  "scopes": [
+    {"v": "framework", "label": "framework", "prefixes": ["src/nablapo/core/", "src/nablapo/nets/", "src/nablapo/policy/", "src/nablapo/config/", "src/nablapo/eval/", "src/nablapo/samplers/", "src/nablapo/wm/", "src/nablapo/cli/", "src/nablapo/ext/", "src/nablapo/tasks/api.py", "src/nablapo/tasks/registry.py", "src/nablapo/tasks/bench/"]},
+    {"v": "all",       "label": "All Code",  "prefixes": []},
+    {"v": "tasks",     "label": "tasks+cfg", "prefixes": ["src/nablapo/tasks/", "configs/"]}
+  ],
+  "time_ranges": [
+    {"v": "all", "label": "All Time"}
+  ],
+  "default_range": "all",
+  "base_choices": ["v0.1.0", "v0.1.1", "upstream-base"],
+  "del_dot_thresh": -200,
+  "dir_descs": {
+    "": "NablaPO fork (squarerootminusone/NablaPO): JAX first-order BPTT policy optimization.",
+    "src/nablapo/core": "Core trainer, BPTT windows, gradient-derived targets, Muon/muP optimizers, critic fitting, collector, checkpoints.",
+    "src/nablapo/nets": "Pure-JAX actor (MLP, enc_dec, LSTM), critic (MSE/symlog/twohot), and MLP building blocks.",
+    "src/nablapo/policy": "NumPy-only policy export and inference loader (zero JAX dependency).",
+    "src/nablapo/config": "Typed config schema and TOML base-inheritance loader.",
+    "src/nablapo/samplers": "Reset state samplers, probes, and exam schedulers.",
+    "src/nablapo/wm": "Learned world model and backward-mode replacement for simulator derivatives.",
+    "src/nablapo/tasks": "Task plugin API, registry, bench wrapper, and built-in locomotion/tracking/HOI tasks.",
+    "src/nablapo/physics": "Warp / MuJoCo Warp backend wrappers."
+  }
+}

@@ -29,7 +29,9 @@ def make_collect(env, cfg, max_ep, actor_apply, sample_resets, skip=None, wmodel
         k1, k2, k3 = jax.random.split(key, 3)
         hist, goal = f["policy_obs"](cstate, jax.random.split(k1, nc))
         a = actor_apply(actor, hist, goal)
-        a = a + cfg.noise * jax.random.normal(k2, a.shape)
+        mem = getattr(env, "mem_dim", 0)  # recurrent actors: no noise on the memory
+        eps = cfg.noise * jax.random.normal(k2, (nc, a.shape[-1] - mem))
+        a = a.at[:, :a.shape[-1] - mem].add(eps) if mem else a + eps
         s2 = f["step"](cstate, a)
         term = f["terminated"](s2)
         if wmodel is not None:
@@ -127,21 +129,38 @@ def exam_start_pick(key, m, rows, nc, k, frac):
     return r * nc + col
 
 
-def draw_starts(env, pool, ptr, n, key, tables, exam_share=None, nc=None, merge=None):
+def draw_starts(env, pool, ptr, n, key, tables, exam_share=None, nc=None, merge=None,
+                v_fn=None, low_val_temp=0.0, low_val_floor=0.25, low_val_mult=4):
     """n start states drawn uniformly from the filled replay, with fresh RNG keys (a state drawn twice does not replay
     the same sensor noise); exam_share (sampler.start_exam_share >= 0): from the exam columns with that probability
     (exam_start_pick, the live exam column count in tables["sampler/ex_k"]; nc collector columns). merge(rows, key,
-    tables) -> rows: replaces some drawn rows (the deployment stream, core.wm_play.Stream.merge)."""
-    k1, k2 = jax.random.split(key)
+    tables) -> rows: replaces some drawn rows (the deployment stream, core.wm_play.Stream.merge).
+    low_val_temp > 0: oversample low_val_mult * n uniform candidates, score with v_fn(cand), and draw n without
+    replacement via Gumbel-top-k weighted toward lower-V(s) states with floor low_val_floor."""
+    k1, k2, k3 = jax.random.split(key, 3)
+    use_lv = (low_val_temp > 0.0) and (v_fn is not None) and (exam_share is None)
+    m = int(n) * int(low_val_mult) if use_lv else int(n)
     if exam_share is None:
-        pick = jax.random.randint(k1, (n,), 0, ptr[1])
+        pick = jax.random.randint(k1, (m,), 0, ptr[1])
     else:
-        pick = exam_start_pick(k1, n, ptr[1] // nc, nc, tables["sampler/ex_k"], exam_share)
+        pick = exam_start_pick(k1, m, ptr[1] // nc, nc, tables["sampler/ex_k"], exam_share)
     e = env.bind(tables)
     rows = jax.tree_util.tree_map(lambda x: x[pick], pool)
     if merge is not None:
         rows = merge(rows, jax.random.fold_in(k1, 23), tables)
     start = e.restore(rows) if getattr(e, "batched", False) else jax.vmap(e.restore)(rows)
+    if use_lv:
+        v = jax.lax.stop_gradient(v_fn(start))
+        med = jnp.nanmedian(v)
+        med = jnp.where(jnp.isfinite(med), med, 0.0)
+        v = jnp.where(jnp.isfinite(v), v, med)
+        iqr = jnp.quantile(v, 0.75) - jnp.quantile(v, 0.25)
+        scale = jnp.maximum(jnp.where(iqr > 1e-4, iqr / 1.349, jnp.std(v)), 1e-4)
+        z = jnp.clip((v - med) / scale, -5.0, 5.0)
+        w = low_val_floor + (1.0 - low_val_floor) * jax.nn.sigmoid(-low_val_temp * z)
+        u = jax.random.uniform(k3, (m,), minval=1e-7, maxval=1.0 - 1e-7)
+        _, sel = jax.lax.top_k(jnp.log(w) - jnp.log(-jnp.log(u)), int(n))
+        start = jax.tree_util.tree_map(lambda x: x[sel], start)
     if hasattr(start, "key"):
         start = start._replace(key=jax.random.split(jax.random.fold_in(k2, 1), n))
     return start

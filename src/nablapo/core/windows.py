@@ -44,13 +44,19 @@ def clip_rows_to_median(x, kappa, probe=None, groups=None, n_groups=1):
     calls (the steps of a scan)."""
 
     def clip(g, grp):
-        nrm = jnp.sqrt(jnp.sum(g ** 2, -1))
+        fin = jnp.all(jnp.isfinite(g), -1)
+        g = jnp.where(fin[:, None], g, 0.0)
+        m = jnp.max(jnp.abs(g), -1)
+        safe_m = jnp.where(m > 0, m, 1.0)
+        nrm = m * jnp.sqrt(jnp.sum((g / safe_m[:, None]) ** 2, -1))
         live = nrm > 0
         thr = kappa * group_median(nrm, live, grp, n_groups)
         thr = jnp.where(jnp.isfinite(thr), thr, jnp.inf)
         s = jnp.minimum(1.0, thr / (nrm + 1e-30))
         frac = jnp.sum(live & (s < 1.0)) / jnp.maximum(jnp.sum(live), 1)
-        stats = jnp.stack([frac.astype(g.dtype), 1.0 - jnp.sum(nrm * s) / (jnp.sum(nrm) + 1e-30)])
+        nmax = jnp.maximum(jnp.max(nrm), 1e-30)
+        stats = jnp.stack([frac.astype(g.dtype),
+                           1.0 - jnp.sum((nrm / nmax) * s) / (jnp.sum(nrm / nmax) + 1e-30)])
         return g * s[:, None], stats
 
     p0 = jnp.zeros(2, x.dtype) if probe is None else probe
@@ -106,6 +112,8 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
     tail = env.obs.decoder_tail
     hoist = cfg.hoist_encoder
     grouped = cfg.group_stats
+    mem = getattr(env, "mem_dim", 0)  # recurrent actors: the last mem entries of the action are the new memory
+    assert not mem or (not hoist and wmodel is None and not grouped), "recurrent actors: plain windows only"
     if grouped:
         assert hasattr(env, "row_group") and getattr(env, "row_groups", 0) > 0, \
             "learner.window.group_stats needs a task with TaskEnv.row_group and row_groups"
@@ -138,6 +146,10 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
                 a = act_decode(actor, zt, hist, goal[..., -tail:] if tail else None)
             else:
                 a = act_apply(actor, hist, goal)
+            if mem:
+                a, m2 = a[:, :-mem], a[:, -mem:]
+                if cfg.cot_clip > 0:  # the memory's cotangent passes the same per-sample clip
+                    m2 = clip_rows_to_median(m2, cfg.cot_clip)
             a_pi = a
             if cfg.act_noise > 0:
                 a = a + cfg.act_noise * jax.random.normal(jax.random.fold_in(k, 7), a.shape)
@@ -146,6 +158,8 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
                 a = clip_rows_to_median(a, cfg.cot_clip, probe, grp, env.row_groups if grouped else 1)
             if d is not None:
                 a = a + d
+            if mem:
+                a = jnp.concatenate([a, m2], -1)
             s2 = f["step"](state, a)
             if wp is not None:  # WM mode backward: the simulator's values with the world model's derivatives
                 s2 = wmodel.mixed_step(e, wp, state, a, s2)
@@ -176,6 +190,19 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
                 v2 = jnp.clip(v2, -g_max, g_max)
             acc = acc + gam * surv * r_a
             gam = gam * gamma
+            if cfg.contact_cut:  # AHAC-style: a contact event ends this env's gradient segment, as a truncation
+                cut = e.contact_cut(state, s2) & ~done
+                total = total + jnp.where(cut, acc + gam * surv * v2, 0.0)
+                acc = jnp.where(cut, 0.0, acc)
+                gam = jnp.where(cut, 1.0, gam)
+                def _cut_leaf(x):
+                    if not (hasattr(x, "dtype") and jnp.issubdtype(x.dtype, jnp.floating)):
+                        return x
+                    # every floating leaf must be world-major: a leaf in another layout would let gradient through
+                    assert x.ndim >= 1 and x.shape[0] == n, \
+                        f"learner.window.contact_cut: a floating state leaf of shape {x.shape} is not world-major (n={n})"
+                    return jnp.where(cut.reshape((-1,) + (1,) * (x.ndim - 1)), jax.lax.stop_gradient(x), x)
+                s2 = jax.tree_util.tree_map(_cut_leaf, s2)
             total = total + jnp.where(done, acc + gam * surv * v2 * (1.0 - term), 0.0)
             if cfg.mask_after_done:
                 surv = jnp.where(done, 0.0, surv)
@@ -184,6 +211,8 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
             s_next = select(done, reset_state, s2, skip)
             out = dict(cobs=jax.lax.stop_gradient(cob), r=jax.lax.stop_gradient(r), term=term, done=done,
                        v2=jax.lax.stop_gradient(v2), index=s2.index, terms=jax.lax.stop_gradient(terms))
+            if cfg.contact_cut:
+                out["cut"] = cut
             if pre:
                 out["trunc"], out["v_gap"] = trunc & ~term, v_gap
             if record_aux and hasattr(e, "aux_record"):

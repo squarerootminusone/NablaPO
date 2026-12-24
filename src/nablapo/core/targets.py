@@ -9,7 +9,7 @@ from .schedules import cosine_fraction
 from .windows import group_median
 
 
-def init_buffer(cfg, horizon, n, hist_dim, goal_dim, nu, opt_state, it0=0):
+def init_buffer(cfg, horizon, n, hist_dim, goal_dim, nu, opt_state, it0=0, recurrent=False):
     """Ring buffer of the last cfg.windows windows' (history, goal, target, weight; with the mirror loss its row
     weight), the regression optimizer state and the update counter of the step schedule."""
     k = cfg.windows
@@ -19,7 +19,20 @@ def init_buffer(cfg, horizon, n, hist_dim, goal_dim, nu, opt_state, it0=0):
                count=jnp.int32(0), it=jnp.int32(it0), opt=opt_state)
     if cfg.mirror_loss > 0:
         buf["symw"] = jnp.zeros((k, horizon, n))
+    if cfg.adapt:
+        buf["lr_mult"] = jnp.float32(1.0)
+    if recurrent:
+        buf["fresh"] = jnp.zeros((k, horizon, n), bool)
     return buf
+
+
+def adapt_rate(cfg, buf, change, warmup):
+    """learner.targets.adapt: the multiplier of the next update's regression learning rate."""
+    lo, hi = cfg.adapt
+    m = buf["lr_mult"]
+    m2 = jnp.where(change > hi, m / 1.5, jnp.where(change < lo, m * 1.5, m))
+    m2 = jnp.clip(m2, cfg.adapt_range[0], cfg.adapt_range[1])
+    return {**buf, "lr_mult": jnp.where(buf["it"] > warmup, m2, m)}
 
 
 def phased_schedule(base, steps_early, steps):
@@ -47,8 +60,10 @@ def update_rms_clip(u, st, k, lr_fn, lr0):
 
 
 def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_apply, opt, decay_start=0, mirror=None,
-                n_groups=1, lr_fn=None, limits=None):
-    """mirror: the task's Mirror (hist, goal, action maps) when cfg.mirror_loss > 0; n_groups: the task's row groups
+                n_groups=1, lr_fn=None, limits=None, sequence=None):
+    """sequence: a recurrent actor's nets.actor.make_lstm sequence function: the regression runs the memory over whole
+    windows (cfg.batch // horizon of them per step) from the memory recorded at the window's start.
+    mirror: the task's Mirror (hist, goal, action maps) when cfg.mirror_loss > 0; n_groups: the task's row groups
     (outs["group"], learner.window.group_stats); lr_fn: the regression optimizer's learning-rate schedule (for
     cfg.update_rms_clip); limits: (lo, hi) the task's setpoint range in action units (cfg.clip_to_range; the window
     records each row's shift as outs["a_shift"] for residual actions)."""
@@ -56,6 +71,7 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
     bound = cfg.action_bound
     sym = cfg.mirror_loss
     assert sym <= 0 or mirror is not None, "learner.targets.mirror_loss needs a task with TaskEnv.mirror"
+    assert sequence is None or sym <= 0, "learner.targets.mirror_loss: not with a recurrent actor"
     assert not cfg.clip_to_range or (limits is not None and bound <= 0), \
         "learner.targets.clip_to_range: a task with TaskEnv.action_limits, not with action_bound"
     """update(actor, buf, grad_a, outs, key, steps=None) -> (actor, buf, mean regression loss, stats). grad_a: dJ/da_t
@@ -63,6 +79,11 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
     this program (default cfg.steps)."""
 
     def update(actor, buf, grad_a, outs, key, steps=None):
+        if cfg.anchor > 0:  # the anchor: the actor itself until anchor_start, then a moving average of it
+            lag = buf["it"] >= cfg.anchor_start
+            d_ = cfg.anchor_decay
+            buf = {**buf, "anchor": jax.tree_util.tree_map(
+                lambda an, ac: jnp.where(lag, d_ * an + (1.0 - d_) * ac, ac).astype(an.dtype), buf["anchor"], actor)}
         delta = cfg.step_rms
         if cfg.step_floor < 1.0 and decay_steps > 0:
             delta = delta * cosine_fraction(buf["it"], decay_steps, cfg.step_floor, decay_start)
@@ -111,17 +132,55 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
             tgt = jnp.clip(a_pi + eta * g, limits[0] - sh, limits[1] - sh)
         else:
             tgt = a_pi + eta * g
+        if cfg.anchor > 0:  # pull toward the anchor's actions at the same observations
+            H_, n_ = a_pi.shape[0], a_pi.shape[1]
+            hf = outs["hist"].reshape(H_ * n_, -1).astype(jnp.float32)
+            gf = outs["goal"].reshape(H_ * n_, -1).astype(jnp.float32)
+            a_an = jax.lax.stop_gradient(actor_apply(buf["anchor"], hf, gf))[:, :a_pi.shape[-1]].reshape(a_pi.shape)
+            tgt = tgt + cfg.anchor * (a_an - a_pi)
+            if bound > 0:
+                tgt = jnp.clip(tgt, -bound, bound)
+            elif cfg.clip_to_range:  # (back inside the setpoint range after the pull)
+                sh = outs["a_shift"] if "a_shift" in outs else 0.0
+                tgt = jnp.clip(tgt, limits[0] - sh, limits[1] - sh)
+            stats = jnp.concatenate([stats, jnp.sqrt(jnp.mean(((a_an - a_pi) * action_scale) ** 2))[None]])
         j = buf["count"] % cfg.windows
         buf = {**buf, "hist": buf["hist"].at[j].set(outs["hist"]), "goal": buf["goal"].at[j].set(outs["goal"]),
                "tgt": buf["tgt"].at[j].set(tgt), "w": buf["w"].at[j].set(w_rows.astype(g.dtype)),
                "count": buf["count"] + 1, "it": buf["it"] + 1}
         if sym > 0:
             buf["symw"] = buf["symw"].at[j].set(outs["symw"])
+        if sequence is not None:  # the steps that start an episode inside the window
+            buf["fresh"] = buf["fresh"].at[j, 1:].set(outs["done"][:-1])
         nfill = jnp.minimum(buf["count"], cfg.windows)
+
+        def reg_seq(p, st, ka, kc):
+            m = max(cfg.batch // horizon, 1)
+            si = jax.random.randint(ka, (m,), 0, nfill)
+            ei = jax.random.choice(kc, n, (m,), replace=m > n)
+            take = lambda x: jnp.swapaxes(x[si, :, ei], 0, 1)  # noqa: E731 - (horizon, m, ...)
+            ob, yb, wb, fr = take(buf["hist"]).astype(jnp.float32), take(buf["tgt"]), take(buf["w"]), take(buf["fresh"])
+            m0 = buf["goal"][si, 0, ei].astype(jnp.float32)
+
+            def lf(q):
+                err = (sequence(q, ob, m0, fr) - yb) * action_scale
+                return jnp.sum(wb * jnp.mean(err ** 2, -1)) / jnp.maximum(jnp.sum(wb), 1.0)
+            lb, gr = jax.value_and_grad(lf)(p)
+            return step(p, st, gr), lb
+
+        def step(p, st, gr):
+            u, st = opt.update(gr, st, p)
+            if cfg.update_rms_clip > 0:
+                u = update_rms_clip(u, st, cfg.update_rms_clip, lr_fn, cfg.lr)
+            if cfg.adapt:
+                u = jax.tree_util.tree_map(lambda x: x * buf["lr_mult"], u)
+            return optax.apply_updates(p, u), st
 
         def reg(carry, kk):
             p, st = carry
             ka, kb, kc = jax.random.split(kk, 3)
+            if sequence is not None:
+                return reg_seq(p, st, ka, kc)
             si = jax.random.randint(ka, (cfg.batch,), 0, nfill)
             ti = jax.random.randint(kb, (cfg.batch,), 0, horizon)
             ei = jax.random.randint(kc, (cfg.batch,), 0, n)
@@ -139,10 +198,7 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
                 return loss
 
             lb, gr = jax.value_and_grad(lf)(p)
-            u, st = opt.update(gr, st, p)
-            if cfg.update_rms_clip > 0:
-                u = update_rms_clip(u, st, cfg.update_rms_clip, lr_fn, cfg.lr)
-            return (optax.apply_updates(p, u), st), lb
+            return step(p, st, gr), lb
 
         (actor, st), ls = jax.lax.scan(reg, (actor, buf["opt"]), jax.random.split(key, steps or cfg.steps))
         return actor, {**buf, "opt": st}, jnp.mean(ls), stats

@@ -1,0 +1,48 @@
+# Rebuild codebase_timeline.html at the repo root on pushes to main using the shared builder
+# from squarerootminusone.github.io.
+name: Codebase timeline
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "configs/**"
+      - "docs/timeline.json"
+      - ".github/workflows/codebase-timeline.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: codebase-timeline
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build codebase_timeline.html
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/squarerootminusone/squarerootminusone.github.io/main/tools/build_codebase_timeline.py -o /tmp/build_codebase_timeline.py
+          python /tmp/build_codebase_timeline.py --repo . --config docs/timeline.json --out codebase_timeline.html
+      - name: Commit updated codebase_timeline.html
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet codebase_timeline.html; then
+            echo "codebase_timeline.html unchanged"
+            exit 0
+          fi
+          git add codebase_timeline.html
+          git commit -m "Update codebase_timeline.html (${GITHUB_SHA:0:7}) [skip ci]"
+          git push origin HEAD:main

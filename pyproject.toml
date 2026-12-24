@@ -40,7 +40,7 @@ nablapo-export-policy = "nablapo.cli.export:main"
 nablapo-setup-warp = "nablapo.cli.setup_warp:main"
 
 [project.urls]
-Repository = "https://github.com/sailab-ai/NablaPO"
+Repository = "https://github.com/squarerootminusone/NablaPO"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -5,8 +5,9 @@
 <p align="center">
   <a href="https://arxiv.org/abs/2611.39503"><img alt="Paper" src="https://sailab.ai/nablapo/assets/readme/badge_arxiv.svg" height="36"></a>
   <a href="https://sailab.ai/nablapo/"><img alt="Project page" src="https://sailab.ai/nablapo/assets/readme/badge_page.svg" height="36"></a>
-  <a href="https://github.com/sailab-ai/NablaEngine"><img alt="NablaEngine" src="https://sailab.ai/nablapo/assets/readme/badge_engine.svg" height="36"></a>
-  <a href="https://github.com/sailab-ai/NablaPO/blob/main/LICENSE"><img alt="License" src="https://sailab.ai/nablapo/assets/readme/badge_license.svg" height="36"></a>
+  <a href="https://github.com/squarerootminusone/NablaEngine"><img alt="NablaEngine" src="https://sailab.ai/nablapo/assets/readme/badge_engine.svg" height="36"></a>
+  <a href="https://github.com/squarerootminusone/NablaPO/blob/main/LICENSE"><img alt="License" src="https://sailab.ai/nablapo/assets/readme/badge_license.svg" height="36"></a>
+  <a href="https://htmlpreview.github.io/?https://github.com/squarerootminusone/NablaPO/blob/main/codebase_timeline.html"><img alt="Codebase timeline" src="https://img.shields.io/badge/codebase%20timeline-interactive-3b82f6" height="36"></a>
 </p>
 
 <p align="center">

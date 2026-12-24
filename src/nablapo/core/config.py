@@ -31,6 +31,11 @@ class WindowConfig:
                                                       "feature of the task", bitwise=True)
     restart_value: bool = opt(True, "at the window end, an env whose episode ended at the last step bootstraps with the "
                                     "value of its new episode's start state (false: adds nothing)", bitwise=True)
+    contact_cut: bool = opt(False, "AHAC-style adaptive window (asm, 19 Dec 2026): at a step where the task's "
+                                   "TaskEnv.contact_cut(state, next) is true, that env's gradient segment ends there "
+                                   "(its rewards so far plus the critic's value of the next state, as at a truncation) "
+                                   "and the next segment starts from the state with its gradient stopped, so no later "
+                                   "step backpropagates across the contact event", bitwise=True)
     remat: bool = opt(True, "rematerialise each window step in the backward pass instead of keeping its residuals "
                             "(less memory, more compute)")
     hoist_encoder: bool = opt(False, "compute the goal encoder's outputs for a whole window in two batched calls "
@@ -80,6 +85,19 @@ class TargetConfig:
                                      "(TaskEnv.action_limits; with residual actions shifted per row by the step's "
                                      "reference frame, TaskEnv.action_shift), so outputs beyond the range are pulled "
                                      "back to it", bitwise=True)
+    adapt: tuple[float, ...] = opt((), "(lo, hi): the regression's learning rate follows the measured policy change, as "
+                                       "Play2Perfect's follows the KL divergence: after each update the RMS change of "
+                                       "the action at the current states (dq_rms) above hi divides the rate by 1.5, "
+                                       "below lo multiplies it by 1.5; starts after the warmup from lr, no decay of the "
+                                       "rate; empty: the schedule", bitwise=True)
+    adapt_range: tuple[float, ...] = opt((0.02, 5.0), "bounds of adapt's multiplier of lr", bitwise=True)
+    anchor: float = opt(0.0, "> 0: pull toward a slow copy of the actor (asm, 19 Dec 2026): each regression target "
+                             "moves by anchor x (anchor actor's action - current action) on top of its step; the "
+                             "anchor follows the actor exactly until anchor_start, then as a moving average with "
+                             "anchor_decay per update. Limits the total drift, not the per-update change; 0: off",
+                        min=0.0, bitwise=True)
+    anchor_decay: float = opt(0.9995, "decay per update of the anchor's moving average", min=0.0, max=1.0, bitwise=True)
+    anchor_start: int = opt(3000, "update from which the anchor lags the actor", min=0, bitwise=True)
     update_rms_clip: float = opt(0.0, "> 0: after each regression optimizer step, each parameter tensor's update is "
                                       "scaled so its RMS is at most this many times the step's learning rate; 0: off",
                                  min=0.0, bitwise=True)
@@ -121,6 +139,12 @@ class CriticConfig:
     skip_loss: float = opt(0.0, "> 0: a critic fit whose mean loss is at least this value, or whose new parameters or "
                                 "optimizer state are non-finite, is not applied (skip and count, training goes on); "
                                 "0: off", min=0.0, bitwise=True)
+    loss: str = opt("mse", "critic loss / value parameterization: mse (scalar MSE), symlog (scalar MSE in symlog "
+                           "space, V = symexp(z)), or twohot (distributional two-hot cross-entropy over symlog bins)",
+                    choices=("mse", "symlog", "twohot"), bitwise=True)
+    bins: int = opt(101, "number of bins for learner.critic.loss = twohot", min=5, bitwise=True)
+    symlog_bound: float = opt(10.0, "half-range B of symlog bin grid [-B, B] for loss = twohot (symexp(10) = 22025)",
+                              min=1.0, bitwise=True)
 
 
 @dataclass(frozen=True)
@@ -134,6 +158,12 @@ class CollectorConfig:
     utd: float = opt(0.4, "policy updates per collector step", min=1e-6, bitwise=True)
     warmup: int = opt(0, "collector steps before the first update (with any collector; not on resume). 0: none "
                          "(a world model then still takes its own wm.collect_warmup steps)", min=0, bitwise=True)
+    low_val_temp: float = opt(0.0, "> 0: bias replay window-start draws toward lower-V(s) states via Gumbel-top-k "
+                                   "over low_val_mult * n uniform candidates with weight floor + (1 - floor) * "
+                                   "sigmoid(-temp * z); 0: uniform", min=0.0, bitwise=True)
+    low_val_floor: float = opt(0.25, "minimum sampling weight floor for high-value states under low_val_temp > 0",
+                               min=0.01, max=1.0, bitwise=True)
+    low_val_mult: int = opt(4, "candidate oversampling factor M / n for low_val_temp > 0", min=2, bitwise=True)
 
 
 @dataclass(frozen=True)

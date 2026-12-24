@@ -41,5 +41,8 @@ def mup_scale(base, muon_hidden, keys=None):
         for k in keys:
             if k in u:
                 u[k] = _mup_layers(u[k], base, muon_hidden)
+        if "lstm" in u:  # the recurrent kernel is a hidden matrix stepped by Adam
+            wx, wh, b = u["lstm"]
+            u["lstm"] = (wx, wh * (base / wh.shape[0]), b)
         return u, st
     return optax.GradientTransformation(lambda params: optax.EmptyState(), update)
