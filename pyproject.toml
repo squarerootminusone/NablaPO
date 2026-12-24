@@ -26,7 +26,7 @@ dependencies = ["numpy>=2.0"]
 # release whose model files and MJX containers the tasks use. requirements-lock.txt holds the tested set.
 jax = ["jax==0.12.0.1", "optax==0.2.8", "mujoco==3.17.0", "mujoco-mjx==3.17.0", "scipy>=1.11"]
 cuda = ["jax[cuda12]==0.12.0.1"]
-engine = ["nablaengine[jax]==1.0.5"]  # NablaEngine 1.0.5 (PyPI; the release commit 8050a65)
+engine = ["nablaengine @ git+https://github.com/squarerootminusone/NablaEngine.git"]
 warp = ["warp-lang==1.18.0"]  # plus the patched MuJoCo Warp tree of scripts/setup_mujoco_warp.sh
 dmc = ["dm_control>=1.0.20"]
 brax = ["brax>=0.12"]
