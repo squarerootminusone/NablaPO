@@ -19,15 +19,6 @@ def mlp_init(key, sizes, out_scale=1.0, init="orthogonal", norm="none"):
     He normal, variance 2/fan_in; the other matrices LeCun normal, variance 1/fan_in; both truncated normals) or he
     (every matrix a plain normal with variance 2/fan_in). The last matrix is scaled by out_scale (0: zero init).
     Biases 0; normalisation gains 1, biases 0."""
-    if init == "orthogonal" and norm == "none":
-        params = []
-        keys = jax.random.split(key, len(sizes) - 1)
-        for i, (k, n_in, n_out) in enumerate(zip(keys, sizes[:-1], sizes[1:])):
-            w = jax.nn.initializers.orthogonal(np.sqrt(2.0))(k, (n_in, n_out))
-            if i == len(sizes) - 2:
-                w = w * out_scale
-            params.append((w, jnp.zeros(n_out)))
-        return params
     kinds = {"orthogonal": ("orthogonal",) * 3, "mup": ("he", "lecun", "lecun"),
              "he": ("he_plain", "he_plain", "he_plain")}[init]
     fns = {"orthogonal": jax.nn.initializers.orthogonal(np.sqrt(2.0)), "he": jax.nn.initializers.he_normal(),

@@ -17,8 +17,7 @@ def lr_schedule(cfg, lr0, per=1, floor=None):
 
         def f(c):
             warm = jnp.minimum(c / W, 1.0) if W > 0 else 1.0
-            fr = jnp.clip((c - S) / (D - S), 0.0, 1.0)
-            return lr0 * warm * (floor + (1.0 - floor) * 0.5 * (1.0 + jnp.cos(jnp.pi * fr)))
+            return lr0 * warm * cosine_fraction(c, D, floor, S)
         return f
     if cfg.warmup_steps > 0:
         return optax.warmup_cosine_decay_schedule(0.0, lr0, cfg.warmup_steps * per, cfg.decay_steps * per,

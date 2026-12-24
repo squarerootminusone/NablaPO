@@ -59,6 +59,7 @@ class Layout:
 
 
 # ------------------------------------------------------------------ rotations (re-exported from nablapo.so3)
+from ..nets.mlp import _linear, normalize_hidden
 from ..so3 import (  # noqa: F401
     from_rotvec, heading, mat6d, mat_to_quat, mtv, mv, qconj, qmul, qnorm, qrot,
     quat_to_mat, quat_to_rotvec, rot6d, skew, so3_exp, so3_log, to_rotvec, yaw_mat,
@@ -84,23 +85,17 @@ def init_net(key, d_in, hidden, d_out, ln):
 
 
 def dot(x, w, precision="fp32"):
-    """x @ w: fp32; bf16 = bf16 operands with fp32 products; bf16x = bf16 operands and bf16 products (fp32
-    accumulation), cast back to fp32, so the backward matmuls run in bf16 too."""
-    if precision == "bf16x":
-        return jnp.dot(x.astype(jnp.bfloat16), w.astype(jnp.bfloat16),
-                       preferred_element_type=jnp.bfloat16).astype(jnp.float32)
+    """x @ w: fp32; bf16 = bf16 operands with fp32 products; bf16x = bf16 operands and bf16 products."""
     if precision == "bf16":
         return jnp.dot(x.astype(jnp.bfloat16), w.astype(jnp.bfloat16), preferred_element_type=jnp.float32)
-    return x @ w
+    return _linear(x, w, 0.0, precision)
 
 
 def mlp(net, x, precision="fp32"):
     for p in net[:-1]:
         h = dot(x, p["w"], precision) + p["b"]
         if "ln_g" in p:
-            mu = jnp.mean(h, -1, keepdims=True)
-            var = jnp.mean((h - mu) ** 2, -1, keepdims=True)
-            h = (h - mu) * jax.lax.rsqrt(var + 1e-5) * p["ln_g"] + p["ln_b"]
+            h = normalize_hidden(h, p["ln_g"], p["ln_b"], "ln")
         x = jax.nn.silu(h)
     return dot(x, net[-1]["w"], precision) + net[-1]["b"]
 
