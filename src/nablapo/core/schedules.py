@@ -53,5 +53,5 @@ def policy_schedule(cfg, lr0, per=1):
 
 def cosine_fraction(it, decay_steps, floor, start=0):
     """floor + (1 - floor) * (1 + cos(pi * clip((it - start) / (decay_steps - start), 0, 1))) / 2."""
-    frac = jnp.clip((it.astype(jnp.float32) - start) / (decay_steps - start), 0.0, 1.0)
+    frac = jnp.clip((jnp.asarray(it, jnp.float32) - start) / (decay_steps - start), 0.0, 1.0)
     return floor + (1.0 - floor) * 0.5 * (1.0 + jnp.cos(jnp.pi * frac))
