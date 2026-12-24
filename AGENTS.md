@@ -13,3 +13,4 @@ This fork consolidates all SuperPlay / NablaEngine trainer extensions on top of 
 - **Do NOT commit clutter or generated build artifacts**: no `*.pyc`, `__pycache__/`, `*.egg-info/`, one-off diagnostic/probe scripts, raw benchmark/eval dumps, or cluster sweep `.sbatch` files.
 - **No duplicated `build_codebase_timeline.py`**: configure milestones and subsystems in `docs/timeline.json`. GitHub Actions (`.github/workflows/codebase-timeline.yml`) pulls the shared builder from `squarerootminusone/squarerootminusone.github.io` and updates `codebase_timeline.html` at the repo root.
 - **Keep upstream `sailab-ai/NablaPO` compatibility**: keep new options opt-in with upstream-matching defaults so all upstream configs and tests continue working unchanged.
+- **Update `CHANGELOG.md`**: add a concise entry under `## Unreleased` whenever landing notable features, bug fixes, performance changes, or refactors on `main`.

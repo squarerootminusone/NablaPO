@@ -4,6 +4,20 @@ All notable changes to this project are listed here. The project follows semanti
 may change the public API (docs/api.md), with a deprecation warning for one minor release first where an alias is
 possible.
 
+## Unreleased: this fork (`squarerootminusone/NablaPO`)
+
+- Native multi-GPU `jax.pmap` data parallelism (`dp` axis), compatible with all performance optimizations.
+- Performance optimizations: `bf16` Muon Newton-Schulz orthogonalization, hoisted `v2` value evaluation, deduplicated
+  observation/critic passes, fused post-step updates, contiguous replay buffer layout, and `NABLAPO_HOST_AHEAD=1`
+  async CPU/GPU pipelining.
+- Fork trainer extensions consolidated on top of upstream: recurrent LSTM actor (`family="lstm"`), adaptive target LR
+  (`learner.targets.adapt`), asymmetric wider critic normalizer slicing (`CRITIC_WIDER_OK`), `contact_cut` / `anchor`
+  / overflow-safe `clip_rows_to_median`, distributional critic losses (`mse`/`symlog`/`twohot`), and low-value biased
+  replay sampling (`low_val_temp`).
+- Fixes & cleanups: explicit flat size in `targets.py` when `goal_dim == 0`, Python `int` support in
+  `schedules.cosine_fraction`, decomposed `trainer.py:run()`, and deduplicated SO(3) / `mlp_init` / `wm.models`
+  helpers.
+
 ## 0.1.1
 
 - BONES-SEED motion tracking: `task.dataset = "bones_seed"` with `scripts/download_bones_seed.sh` (the user's own
