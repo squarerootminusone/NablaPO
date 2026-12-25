@@ -192,6 +192,11 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
 
         b_loc = max(cfg.batch // dp_n, 1)
 
+        def row_loss(err, w):
+            """The rows' mean squared errors, averaged with weights w. The barrier gives the rows a kernel of their own:
+            XLA otherwise computes them inside the sum over the rows, whose kernel runs on one block of the GPU."""
+            return jnp.sum(w * jax.lax.optimization_barrier(jnp.mean(err ** 2, -1))) / jnp.maximum(jnp.sum(w), 1.0)
+
         def reg_seq(p, st, ka, kc):
             m = max(b_loc // horizon, 1)
             si = jax.random.randint(ka, (m,), 0, nfill)
@@ -202,7 +207,7 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
 
             def lf(q):
                 err = (sequence(q, ob, m0, fr) - yb) * action_scale
-                return jnp.sum(wb * jnp.mean(err ** 2, -1)) / jnp.maximum(jnp.sum(wb), 1.0)
+                return row_loss(err, wb)
             lb, gr = jax.value_and_grad(lf)(p)
             if dp_axis is not None:
                 gr = jax.lax.pmean(gr, dp_axis)
@@ -230,14 +235,14 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
                 def lf(q):
                     out = mlp_fn(q["net"], hb)
                     err = (out - yb) * action_scale
-                    return jnp.sum(wb * jnp.mean(err ** 2, -1)) / jnp.maximum(jnp.sum(wb), 1.0)
+                    return row_loss(err, wb)
             else:
                 hb, gb = h_flat[idx].astype(jnp.float32), g_flat[idx].astype(jnp.float32)
 
                 def lf(q):
                     out = actor_apply(q, hb, gb)
                     err = (out - yb) * action_scale
-                    loss = jnp.sum(wb * jnp.mean(err ** 2, -1)) / jnp.maximum(jnp.sum(wb), 1.0)
+                    loss = row_loss(err, wb)
                     if sym > 0:  # pi(o) = M pi(M o); both sides get the gradient
                         ws = wb * symw_flat[idx]
                         d = (out - mirror.action(actor_apply(q, mirror.hist(hb), mirror.goal(gb)))) * action_scale

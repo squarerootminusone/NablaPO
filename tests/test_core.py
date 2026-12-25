@@ -9,6 +9,7 @@ import optax
 from nablapo.core import checkpoint, critic, ema, targets, windows
 from nablapo.core.config import EMAConfig, ScheduleConfig, TargetConfig
 from nablapo.core.schedules import lr_schedule
+from nablapo.core.tree import to_host
 from nablapo.nets import actor as actor_net
 
 
@@ -61,6 +62,15 @@ def test_schedules_and_ema():
     assert lr_schedule(ScheduleConfig(), 0.5) == 0.5
     assert ema.decay_at(EMAConfig(decay=0.999, warmup=True), 0) == 0.1
     assert ema.decay_at(EMAConfig(decay=0.999, warmup=False), 0) == 0.999
+
+
+def test_to_host_equals_device_get():
+    tree = {"a": jnp.float32(1.5), "b": [jnp.arange(6.0).reshape(2, 3), jnp.int32(7)], "c": jnp.array([True, False]),
+            "d": None}
+    for lead, t in ((0, tree), (1, jax.tree_util.tree_map(lambda x: jnp.stack([x, x]), tree))):
+        got, want = to_host(t, lead), jax.device_get(t)
+        jax.tree_util.tree_map(np.testing.assert_array_equal, got, want)
+        assert [x.dtype for x in jax.tree_util.tree_leaves(got)] == [x.dtype for x in jax.tree_util.tree_leaves(want)]
 
 
 def test_checkpoint_round_trip(tmp_path):

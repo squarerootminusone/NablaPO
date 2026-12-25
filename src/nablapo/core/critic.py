@@ -72,7 +72,8 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False, dp_ax
 
     def fit(critic, st, cnorm, outs, key, ep_live=None, eval_fit=True):
         """ep_live: with cfg.epochs_late the live epoch count (int32 scalar; epochs >= it are skipped).
-        eval_fit: bool (or traced scalar bool); when false skips the two logging-only quality() passes."""
+        eval_fit: Python bool (a static argument of the jitted update); False skips the two logging-only quality()
+        passes."""
         c_in, st_in = critic, st
         tgt = td_lambda(outs["r"], outs["term"], outs["done"], outs["v2"], gamma, cfg.lam)
         xs = outs["cobs_pre" if cfg.state == "pre" else "cobs"]
@@ -83,7 +84,7 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False, dp_ax
         m = x.shape[0]
         mb = m // cfg.minibatches
 
-        def quality(c):  # in minibatch-sized chunks: one pass over every sample at once can exceed GPU memory
+        def quality(c, x, y):  # in minibatch-sized chunks: one pass over every sample at once can exceed GPU memory
             k = cfg.minibatches
             full = mb * k
             se = jnp.sum(jax.lax.map(lambda xy: jnp.sum((critic_apply(c, xy[0]) - xy[1]) ** 2),
@@ -98,10 +99,12 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False, dp_ax
                 return jnp.stack([mse, 1.0 - mse / (yv + 1e-12)])
             return jnp.stack([mse, 1.0 - mse / (jnp.mean((y - y.mean()) ** 2) + 1e-12)])
 
-        if isinstance(eval_fit, bool):
-            q0 = quality(critic) if eval_fit else jnp.zeros(2, jnp.float32)
-        else:
-            q0 = jax.lax.cond(eval_fit, quality, lambda _: jnp.zeros(2, jnp.float32), critic)
+        def logged(c):  # between barriers: compiled on its own, so the logged digits don't depend on the code around it
+            if not eval_fit:
+                return jnp.zeros(2, jnp.float32)
+            return jax.lax.optimization_barrier(quality(*jax.lax.optimization_barrier((c, x, y))))
+
+        q0 = logged(critic)
 
         if loss_kind == "mse":
             def loss_fn(c, xb, yb):
@@ -161,11 +164,7 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False, dp_ax
             ok = fin & (loss < cfg.skip_loss)
             critic = jax.tree_util.tree_map(lambda a, b: jnp.where(ok, a, b), critic, c_in)
             st = jax.tree_util.tree_map(lambda a, b: jnp.where(ok, a, b), st, st_in)
-        if isinstance(eval_fit, bool):
-            q1 = quality(critic) if eval_fit else jnp.zeros(2, jnp.float32)
-        else:
-            q1 = jax.lax.cond(eval_fit, quality, lambda _: jnp.zeros(2, jnp.float32), critic)
-        q = jnp.concatenate([q0, q1])[jnp.array([0, 2, 1, 3])]
+        q = jnp.concatenate([q0, logged(critic)])[jnp.array([0, 2, 1, 3])]
         if guard:
             q = jnp.concatenate([q, (~ok).astype(q.dtype)[None]])
         return critic, st, loss, tgt, q

@@ -28,7 +28,7 @@ from . import checkpoint, collector, critic as critic_mod, ema as ema_mod, targe
 from .optim.adam import adam
 from .optim.muon import muon, mup_scale
 from .schedules import critic_floor, lr_schedule, policy_schedule
-from .tree import ema_update, skip_mask
+from .tree import ema_update, skip_mask, to_host
 from .windows import batched, make_window
 
 # Stage timers (NABLAPO_STAGE_TIMERS=1): each jitted stage of an update is waited for and timed, inside an NVTX range of
@@ -401,19 +401,22 @@ class Trainer:
 
     def _write_log_row(self, logf, env, built, it, wall_s, update_s, env_steps, loss, gnorm, closs, cfit,
                        hist_rows, col_terms, ptr, use_collector, wm_rec, events, hist_pre, stream, skips,
-                       task_log, hist_probe, hist_exam, unrepl=lambda x: x, ndev=1):
+                       task_log, hist_probe, hist_exam, ndev=1):
         """Materialize one JSONL log record, emit console summary, and return False if non-finite."""
         L = self.cfg.learner
         OP, C = L.optim, L.critic
-        h = jax.device_get([unrepl(x) for x in hist_rows])
+        col, *vals = to_host((col_terms, hist_rows, loss, gnorm, closs, cfit, ptr, skips), lead=int(ndev > 1))
+        if ndev > 1:                                   # the same on every GPU, but for the collector's rates
+            vals = jax.tree_util.tree_map(lambda a: a[0], vals)
+        h, loss, gnorm, closs, cfit, ptr, skips = vals
         last_h = h[-1]
         mr = env.max_reward or 1.0
         r = {"update": it, "wall_s": wall_s, "update_s": update_s,
-             "env_steps": env_steps, "actor_loss": float(unrepl(loss)), "grad_norm": float(unrepl(gnorm)),
+             "env_steps": env_steps, "actor_loss": float(loss), "grad_norm": float(gnorm),
              "dq_rms": [round(float(x["dq_rms"]), 5) for x in h],
              "dq_env_q": [[round(float(v), 5) for v in x["dq_env_q"]] for x in h],
              "clip_stats": [[round(float(v), 4) for v in x["clip_stats"]] for x in h],
-             "critic_loss": float(unrepl(closs)), "critic_fit": [round(float(x), 5) for x in unrepl(cfit)],
+             "critic_loss": float(closs), "critic_fit": [round(float(x), 5) for x in cfit],
              "rew_mean": float(last_h["r_mean"] / mr), "term_rate": float(last_h["term_rate"]),
              **{f"rew/{k}": float(v / mr) for k, v in last_h.get("terms_mean", {}).items()}}
         if "lr_mult" in h[-1]:
@@ -433,7 +436,7 @@ class Trainer:
         if stream is not None and stream.on:
             r["stream"] = stream.take_counts()
         if OP.skip_grad_norm > 0 or C.skip_loss > 0:
-            r["guard_skips"] = [int(x) for x in jax.device_get(unrepl(skips))]
+            r["guard_skips"] = [int(x) for x in skips]
         if task_log:
             r["task"] = task_log
         if hist_probe:
@@ -441,9 +444,8 @@ class Trainer:
         if hist_exam:
             r["exams"] = hist_exam
         if use_collector:
-            r["collector_term_rate"] = (float(np.mean([float(np.mean(jax.device_get(c))) for c in col_terms]))
-                                        if col_terms else None)
-            r["replay_fill"] = int(ptr[0, 1]) * ndev if ndev > 1 else int(ptr[1])
+            r["collector_term_rate"] = float(np.mean([float(np.mean(c)) for c in col])) if col else None
+            r["replay_fill"] = int(ptr[1]) * ndev
         if built.diagnostics is not None:
             r["physics_diag"] = built.diagnostics()
         if it % 100 == 0 or it in (10, 30):
@@ -507,7 +509,8 @@ class Trainer:
         else:
             repl = lambda x: x  # noqa: E731
             dp_keys = lambda k: k  # noqa: E731
-        unrepl = (lambda x: jax.tree_util.tree_map(lambda a: a[0], x)) if dp else (lambda x: x)
+        # GPU 0's copy of what every GPU holds (a[0] would gather it from all of them, one program per value)
+        unrepl = (lambda x: jax.tree_util.tree_map(lambda a: a.addressable_data(0)[0], x)) if dp else (lambda x: x)
 
         task = self.task
         n_total = L.num_envs
@@ -799,10 +802,11 @@ class Trainer:
 
         j_actor = (jax.pmap(actor_step, axis_name=dp_axis, donate_argnums=(1, 4, 10)) if dp
                    else jax.jit(actor_step, donate_argnums=(1, 4, 10)))
+        # eval_fit is static: a traced condition is read back by the host, which then waits for all queued GPU work
         j_post = (jax.pmap(post_step, axis_name=dp_axis,
                            in_axes=(0, 0 if has_ema else None, 0, 0, 0, 0, 0, 0, None, None, None),
-                           donate_argnums=(2, 3, 5)) if dp
-                  else jax.jit(post_step, donate_argnums=(2, 3, 5)))
+                           donate_argnums=(2, 3, 5), static_broadcasted_argnums=(10,)) if dp
+                  else jax.jit(post_step, donate_argnums=(2, 3, 5), static_argnums=(10,)))
         j_probs = jax.jit(sampler.probs) if sampler is not None else None
         if draw_bins:
             j_bprobs = jax.jit(sampler.bin_probs)
@@ -985,7 +989,7 @@ class Trainer:
 
             ema_dec = jnp.float32(ema_mod.decay_at(L.ema, n_ema)) if has_ema else jnp.float32(0.0)
             ep_arg = jnp.int32(live["crit_ep"]) if C.epochs_late else None
-            eval_fit = jnp.bool_(it % cfg.run.log_every == 0)
+            eval_fit = it % cfg.run.log_every == 0
             actor, actor_ema, critic, st_c, cnorm, samp, closs, cfit = stage(
                 "post_step", j_post, actor, actor_ema, critic, st_c, cnorm, samp, outs, dp_keys(k2),
                 ema_dec, ep_arg, eval_fit)
@@ -1038,8 +1042,7 @@ class Trainer:
                 ok_fin = self._write_log_row(
                     logf, env, built, it, time.time() - t_start, time.time() - t1, env_steps,
                     loss, gnorm, closs, cfit, hist_rows, col_terms, ptr, use_collector,
-                    wm_rec, events, hist_pre, stream, skips, task_log, hist_probe, hist_exam,
-                    unrepl=unrepl, ndev=ndev)
+                    wm_rec, events, hist_pre, stream, skips, task_log, hist_probe, hist_exam, ndev=ndev)
                 events, n_ev, hist_pre, task_log, hist_probe, hist_exam = [], 0, [], {}, [], []
                 hist_rows, col_terms = [], []
                 if not ok_fin:

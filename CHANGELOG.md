@@ -10,6 +10,10 @@ possible.
 - Performance optimizations: `bf16` Muon Newton-Schulz orthogonalization, hoisted `v2` value evaluation, deduplicated
   observation/critic passes, fused post-step updates, contiguous replay buffer layout, and `NABLAPO_HOST_AHEAD=1`
   async CPU/GPU pipelining.
+- The host no longer waits for the GPU twice per update: whether an update logs the critic's fit is a static argument of
+  the jitted update instead of a traced condition. A log row reaches the host in one copy instead of one per value, and
+  on several GPUs without a gather per value. The regression loss computes its rows outside the sum over them. Same
+  numbers, bit for bit.
 - Fork trainer extensions consolidated on top of upstream: recurrent LSTM actor (`family="lstm"`), adaptive target LR
   (`learner.targets.adapt`), asymmetric wider critic normalizer slicing (`CRITIC_WIDER_OK`), `contact_cut` / `anchor`
   / overflow-safe `clip_rows_to_median`, distributional critic losses (`mse`/`symlog`/`twohot`), and low-value biased

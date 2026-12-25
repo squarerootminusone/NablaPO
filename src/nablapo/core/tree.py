@@ -1,4 +1,6 @@
-"""Pytree helpers: batched selects and the skip mask of leaves a select may leave alone."""
+"""Pytree helpers: batched selects, the skip mask of leaves a select may leave alone, and reading a tree on the host."""
+
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -38,3 +40,22 @@ def ema_update(avg, new, decay):
     return jax.tree_util.tree_map(
         lambda x, y: (decay * x + (1.0 - decay) * y).astype(x.dtype) if jnp.issubdtype(x.dtype, jnp.floating) else y,
         avg, new)
+
+
+@partial(jax.jit, static_argnums=1)
+def _joined(leaves, lead):
+    return jnp.concatenate([x.reshape(x.shape[:lead] + (int(np.prod(x.shape[lead:])),)) for x in leaves], -1)
+
+
+def to_host(tree, lead=0):
+    """The tree as numpy arrays, in one copy from the GPU per dtype (jax.device_get makes one per leaf while the GPU
+    waits). lead=1: the leaves' first axis is spread over the GPUs."""
+    leaves, treedef = jax.tree_util.tree_flatten(tree)
+    out = list(leaves)
+    for dtype in {x.dtype for x in leaves}:
+        ids, at = [i for i, x in enumerate(leaves) if x.dtype == dtype], 0
+        flat = np.asarray(_joined([leaves[i] for i in ids], lead))
+        for i in ids:
+            size = int(np.prod(leaves[i].shape[lead:]))
+            out[i], at = flat[..., at:at + size].reshape(leaves[i].shape), at + size
+    return jax.tree_util.tree_unflatten(treedef, out)
