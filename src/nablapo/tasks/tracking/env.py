@@ -28,6 +28,7 @@ from mujoco import mjx
 from mujoco.mjx._src import math as mjm
 from mujoco.mjx._src import smooth
 
+from ...so3 import heading as yaw_quat, np_rotate_inv as _np_rotate_inv, quat_angle_sq
 from ..api import ObsLayout, Segment
 from ..g1 import model as g1
 from ..g1.env_base import G1EnvMixin
@@ -64,9 +65,6 @@ class State(NamedTuple):
     prev_a: jnp.ndarray     # (nu,)
     xi: Xi
     key: jnp.ndarray
-
-
-from ...so3 import heading as yaw_quat, np_rotate_inv as _np_rotate_inv, quat_angle_sq
 
 
 def gravity_b(q):

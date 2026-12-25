@@ -3,7 +3,7 @@
 import jax
 import optax
 
-_NS_PREC = {"bfloat16": "bfloat16", "tf32": "tensorfloat32", "fp32": "highest"}
+_NS_PREC = {"tf32": "tensorfloat32", "bfloat16": "tensorfloat32", "bf16": "BF16_BF16_F32", "fp32": "highest"}
 
 
 def actor_dims(params):
@@ -15,7 +15,7 @@ def actor_dims(params):
     return {k: (mlp(v) if k in ("enc", "dec", "net") else None) for k, v in params.items()}
 
 
-def muon(lr, rms, b1=0.9, b2=0.95, beta=0.95, eps=1e-8, ns_precision="bfloat16"):
+def muon(lr, rms, b1=0.9, b2=0.95, beta=0.95, eps=1e-8, ns_precision="tf32"):
     """optax.contrib.muon with Adam (b1, b2, Nesterov) on the non-hidden parameters; the Muon step is scaled to RMS
     x lr (consistent_rms). ns_precision controls the matmul precision used inside Newton-Schulz orthogonalisation."""
     base = optax.contrib.muon(lr, adam_learning_rate=lr, beta=beta, adam_b1=b1, adam_b2=b2, eps=eps,

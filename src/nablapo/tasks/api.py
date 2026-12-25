@@ -147,6 +147,8 @@ class Task:
         (docs/tasks.md)."""
         return {}, {}
 
+    on_update._is_default = True
+
     def eval_env(self, env):
         """The training env without DR and noise, sharing its tables and physics (probe rollouts)."""
         raise NotImplementedError

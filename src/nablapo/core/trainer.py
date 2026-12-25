@@ -676,8 +676,8 @@ class Trainer:
                 f"{stream.k} of {n} window starts")
 
         from ..nets.mlp import mlp_apply, with_precision
-        from ..tasks.api import Task
-        has_custom_on_update = type(task).on_update is not Task.on_update
+        on_upd = getattr(type(task), "on_update", None)
+        has_custom_on_update = on_upd is not None and not getattr(on_upd, "_is_default", False)
         record_post = (C.state == "post") or (C.norm_source == "post") or bool(aux_models) or has_custom_on_update
         window = make_window(env, W, L.gamma, (act_apply, act_encode, act_decode), crit_apply,
                              g_max=float(g_max) if C.value_bound else None,
@@ -824,7 +824,8 @@ class Trainer:
                 actor, st_a, critic, cnorm, state, pool, ptr, probs, key, tables, buf, wp).compile()
         else:
             if T.steps_early:
-                fn_e = lambda *a: actor_step(*a, reg_steps=T.steps_early[0])
+                def fn_e(*a):
+                    return actor_step(*a, reg_steps=T.steps_early[0])
                 j_actor_early = (jax.pmap(fn_e, axis_name=dp_axis, donate_argnums=(1, 4, 10)) if dp
                                  else jax.jit(fn_e, donate_argnums=(1, 4, 10))).lower(
                     actor, st_a, critic, cnorm, state, pool, ptr, probs, dp_keys(key), tables, buf).compile()

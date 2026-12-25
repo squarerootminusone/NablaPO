@@ -39,6 +39,8 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 
+from ...so3 import np_axis_quat as _axis_quat, np_qmul as _qmul
+
 FPS_IN, FPS = 120.0, 50.0
 LIBRARY_FILE = "bones_seed_raw_compact.npz"
 INDEX_FILE = "bones_seed_index.json"
@@ -76,9 +78,6 @@ def _model():
         from .task import scene_path
         _M = mujoco.MjModel.from_xml_path(str(scene_path()))
     return _M
-
-
-from ...so3 import np_axis_quat as _axis_quat, np_qmul as _qmul
 
 
 def read_raw(text):

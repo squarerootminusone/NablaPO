@@ -7,9 +7,13 @@ possible.
 ## Unreleased: this fork (`squarerootminusone/NablaPO`)
 
 - Native multi-GPU `jax.pmap` data parallelism (`dp` axis), compatible with all performance optimizations.
-- Performance optimizations: `bf16` Muon Newton-Schulz orthogonalization, hoisted `v2` value evaluation, deduplicated
-  observation/critic passes, fused post-step updates, contiguous replay buffer layout, and `NABLAPO_HOST_AHEAD=1`
-  async CPU/GPU pipelining.
+- Performance optimizations: TF32 Muon Newton-Schulz orthogonalization (`learner.optim.muon_precision`, default
+  `"tf32"`, with `"bf16"` for true `BF16_BF16_F32` and legacy alias `"bfloat16"`), optional `learner.window.unroll`,
+  hoisted `v2` value evaluation, deduplicated observation/critic passes, fused post-step updates, contiguous replay
+  buffer layout, and `NABLAPO_HOST_AHEAD=1` async CPU/GPU pipelining.
+- CI & safety guards: repaired Ruff findings (`E731`, `E402`), removed the `core` → `tasks.api` import boundary breach,
+  refreshed `docs/configuration.md`, and added CPU guard tests (`jax_transfer_guard_device_to_host`,
+  `jax_debug_key_reuse`, and max trace count for `critic.fit`).
 - The host no longer waits for the GPU twice per update: whether an update logs the critic's fit is a static argument of
   the jitted update instead of a traced condition. A log row reaches the host in one copy instead of one per value, and
   on several GPUs without a gather per value. The regression loss computes its rows outside the sum over them. Same

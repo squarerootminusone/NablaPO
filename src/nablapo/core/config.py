@@ -38,6 +38,8 @@ class WindowConfig:
                                    "step backpropagates across the contact event", bitwise=True)
     remat: bool = opt(True, "rematerialise each window step in the backward pass instead of keeping its residuals "
                             "(less memory, more compute)")
+    unroll: int = opt(1, "unroll factor of the window scan (default 1; values > 1 can deadlock with XLA GPU concurrent "
+                         "command buffers)", min=1)
     hoist_encoder: bool = opt(False, "compute the goal encoder's outputs for a whole window in two batched calls "
                                      "before the scan (needs a task whose static goal is a function of the reset "
                                      "index, TaskEnv.static_goals); the same policy")
@@ -199,9 +201,10 @@ class OptimConfig:
                                "actor optimizer and the action-target regression, with the step scaled to this RMS "
                                "(consistent_rms); the other actor parameters use Adam with Nesterov momentum; 0: Adam",
                           min=0.0, bitwise=True)
-    muon_precision: str = opt("bfloat16", "matmul precision for Muon's Newton-Schulz orthogonalisation: bfloat16 "
-                                          "(bf16 Tensor Cores with fp32 accumulation), tf32, or fp32",
-                              choices=("bfloat16", "tf32", "fp32"), bitwise=True)
+    muon_precision: str = opt("tf32", "matmul precision for Muon's Newton-Schulz orthogonalisation: tf32 (TF32 "
+                                      "Tensor Cores with fp32 accumulation; legacy alias bfloat16 maps to the same "
+                                      "TF32 mode on GPU), bf16 (BF16_BF16_F32), or fp32",
+                              choices=("tf32", "bf16", "fp32", "bfloat16"), bitwise=True)
     mup_scale: bool = opt(False, "muP step multipliers: Adam-handled hidden and output matrices step x mup_base / fan_in "
                                  "(input matrices, biases, normalisation parameters and Muon-handled matrices x1), in "
                                  "the actor, regression and critic optimizers", bitwise=True)

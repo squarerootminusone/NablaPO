@@ -29,6 +29,7 @@ import mujoco
 import numpy as np
 
 from ...config.schema import check_required
+from ...so3 import qconj as _qconj, qmul as _qmul, quat_to_rotvec as _quat_to_rotvec, rotvec_to_quat as _rotvec_to_quat
 from ..api import ObsLayout, Segment
 from ..g1 import model as g1
 from ..tracking.env import BODIES, NOISE, SCALE, STD
@@ -116,9 +117,6 @@ def _per_clip(values, n):
     if len(v) != n:
         raise ValueError(f"per-clip option with {len(v)} values for {n} clips")
     return np.asarray(v, np.float32)
-
-
-from ...so3 import qconj as _qconj, qmul as _qmul, quat_to_rotvec as _quat_to_rotvec, rotvec_to_quat as _rotvec_to_quat
 
 
 def grav_b(R):

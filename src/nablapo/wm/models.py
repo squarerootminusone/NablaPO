@@ -21,6 +21,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from ..nets.mlp import _linear, normalize_hidden
+from ..so3 import (  # noqa: F401 - re-exported from nablapo.so3
+    from_rotvec, heading, mat6d, mat_to_quat, mtv, mv, qconj, qmul, qnorm, qrot,
+    quat_to_mat, quat_to_rotvec, rot6d, skew, so3_exp, so3_log, to_rotvec, yaw_mat,
+)
+
 DRIFT_W = 0.625
 MAX_COUNT = 2e8
 EPS_IN, EPS_OUT = 1e-2, 1e-4
@@ -56,14 +62,6 @@ class Layout:
     def floors(self):  # root [p 3e-3, theta 5e-3, v 2e-2, w 5e-2], joints [q 3e-3, qd 5e-2]; aux 5e-2
         r = [np.full(3, 3e-3), np.full(3, 5e-3), np.full(3, 2e-2), np.full(3, 5e-2)] if self.free else []
         return np.concatenate(r + [np.full(self.nj, 3e-3), np.full(self.nj, 5e-2), np.full(self.na, 5e-2)]).astype(np.float32)
-
-
-# ------------------------------------------------------------------ rotations (re-exported from nablapo.so3)
-from ..nets.mlp import _linear, normalize_hidden
-from ..so3 import (  # noqa: F401
-    from_rotvec, heading, mat6d, mat_to_quat, mtv, mv, qconj, qmul, qnorm, qrot,
-    quat_to_mat, quat_to_rotvec, rot6d, skew, so3_exp, so3_log, to_rotvec, yaw_mat,
-)
 
 
 # ------------------------------------------------------------------ network (torch-default init, zero last layer)

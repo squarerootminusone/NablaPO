@@ -402,7 +402,9 @@ layer that set each key) into its output directory.
 | `learner.window.term_penalty` | `0.0` | yes | weight W of the smooth termination penalty added to the training reward: -W*dt*sum_k (relu(e_k - d_k) / (h_k - d_k))^2 with e_k the task's hazard errors, h_k their termination thresholds and d_k = term_penalty_offsets; 0 turns it off. |
 | `learner.window.term_penalty_offsets` | `[]` | yes | offsets d_k of the termination penalty, one per hazard feature of the task. |
 | `learner.window.restart_value` | `true` | yes | at the window end, an env whose episode ended at the last step bootstraps with the value of its new episode's start state (false: adds nothing). |
+| `learner.window.contact_cut` | `false` | yes | AHAC-style adaptive window (asm, 19 Dec 2026): at a step where the task's TaskEnv.contact_cut(state, next) is true, that env's gradient segment ends there (its rewards so far plus the critic's value of the next state, as at a truncation) and the next segment starts from the state with its gradient stopped, so no later step backpropagates across the contact event. |
 | `learner.window.remat` | `true` | no | rematerialise each window step in the backward pass instead of keeping its residuals (less memory, more compute). |
+| `learner.window.unroll` | `1` | no | unroll factor of the window scan (default 1; values > 1 can deadlock with XLA GPU concurrent command buffers). |
 | `learner.window.hoist_encoder` | `false` | no | compute the goal encoder's outputs for a whole window in two batched calls before the scan (needs a task whose static goal is a function of the reset index, TaskEnv.static_goals); the same policy. |
 | `learner.window.group_stats` | `false` | yes | batch statistics per row group of the task (TaskEnv.row_group, e.g. the episode type of the joint task): the median of the cotangent clip and, with action targets, the median of their clip and the RMS of their step are taken over the rows of each group instead of the whole batch. |
 | `learner.window.fail_penalty` | `[]` | yes | (P, start): from update start on, the actor objective's step reward is r - P (1 - c(s')), c the task's smooth survival (TaskEnv.survival) of the simulator's next state, so the gradient of the fall estimate flows through the exact Jacobians; the critic's reward stays r; empty: off. |
@@ -421,6 +423,11 @@ layer that set each key) into its output directory.
 | `learner.targets.mirror_loss` | `0.0` | yes | > 0: weight L of the mirror-symmetry loss L sum_i w_i mean((pi(o_i) - M pi(M o_i)) s)^2 / sum_i w_i added to the regression loss, M the task's left-right mirror (TaskEnv.mirror), w_i the task's row weight (TaskEnv.mirror_weight), s the action scale; 0: off. |
 | `learner.targets.steps_early` | `[]` | yes | (M_early, U): phased regression, M_early regression steps per update in updates u with u + 1 < U, then `steps` (two compiled update programs); the regression learning-rate schedule stays a function of the update index (the optimizer's step count is mapped back to updates); empty: `steps` throughout. |
 | `learner.targets.clip_to_range` | `false` | yes | clip each target to the task's setpoint range in action units (TaskEnv.action_limits; with residual actions shifted per row by the step's reference frame, TaskEnv.action_shift), so outputs beyond the range are pulled back to it. |
+| `learner.targets.adapt` | `[]` | yes | (lo, hi): the regression's learning rate follows the measured policy change, as Play2Perfect's follows the KL divergence: after each update the RMS change of the action at the current states (dq_rms) above hi divides the rate by 1.5, below lo multiplies it by 1.5; starts after the warmup from lr, no decay of the rate; empty: the schedule. |
+| `learner.targets.adapt_range` | `[0.02, 5.0]` | yes | bounds of adapt's multiplier of lr. |
+| `learner.targets.anchor` | `0.0` | yes | > 0: pull toward a slow copy of the actor (asm, 19 Dec 2026): each regression target moves by anchor x (anchor actor's action - current action) on top of its step; the anchor follows the actor exactly until anchor_start, then as a moving average with anchor_decay per update. Limits the total drift, not the per-update change; 0: off. |
+| `learner.targets.anchor_decay` | `0.9995` | yes | decay per update of the anchor's moving average. |
+| `learner.targets.anchor_start` | `3000` | yes | update from which the anchor lags the actor. |
 | `learner.targets.update_rms_clip` | `0.0` | yes | > 0: after each regression optimizer step, each parameter tensor's update is scaled so its RMS is at most this many times the step's learning rate; 0: off. |
 | `learner.critic.hidden` | `[256, 128]` | yes | hidden widths of the critic MLP. |
 | `learner.critic.lam` | `0.95` | yes | lambda of the TD(lambda) value targets. |
@@ -442,11 +449,17 @@ layer that set each key) into its output directory.
 | `learner.critic.norm_source` | `"post"` | yes | states whose critic inputs update the statistics: post (after each transition) or pre (before it). Choices: post, pre. |
 | `learner.critic.epochs_late` | `[]` | yes | (E, update): from that update on only the first E of the `epochs` epochs run (a live count, no recompilation); a skipped epoch costs nothing and still advances the critic's learning-rate schedule; empty: all epochs. |
 | `learner.critic.skip_loss` | `0.0` | yes | > 0: a critic fit whose mean loss is at least this value, or whose new parameters or optimizer state are non-finite, is not applied (skip and count, training goes on); 0: off. |
+| `learner.critic.loss` | `"mse"` | yes | critic loss / value parameterization: mse (scalar MSE), symlog (scalar MSE in symlog space, V = symexp(z)), or twohot (distributional two-hot cross-entropy over symlog bins). Choices: mse, symlog, twohot. |
+| `learner.critic.bins` | `101` | yes | number of bins for learner.critic.loss = twohot. |
+| `learner.critic.symlog_bound` | `10.0` | yes | half-range B of symlog bin grid [-B, B] for loss = twohot (symexp(10) = 22025). |
 | `learner.collector.replay_steps` | `0` | yes | rows of the FIFO replay of collector states (each row one collector step of all collector envs); 0: no collector, windows continue from the previous window's end state. |
 | `learner.collector.envs` | `0` | yes | collector environments (0: learner.num_envs). |
 | `learner.collector.noise` | `0.1` | yes | standard deviation of the collector's Gaussian action noise (action units). |
 | `learner.collector.utd` | `0.4` | yes | policy updates per collector step. |
 | `learner.collector.warmup` | `0` | yes | collector steps before the first update (with any collector; not on resume). 0: none (a world model then still takes its own wm.collect_warmup steps). |
+| `learner.collector.low_val_temp` | `0.0` | yes | > 0: bias replay window-start draws toward lower-V(s) states via Gumbel-top-k over low_val_mult * n uniform candidates with weight floor + (1 - floor) * sigmoid(-temp * z); 0: uniform. |
+| `learner.collector.low_val_floor` | `0.25` | yes | minimum sampling weight floor for high-value states under low_val_temp > 0. |
+| `learner.collector.low_val_mult` | `4` | yes | candidate oversampling factor M / n for low_val_temp > 0. |
 | `learner.ema.decay` | `0.0` | yes | Polyak decay per update of the averaged actor (0: no average); evaluation and export read the average when it exists. |
 | `learner.ema.warmup` | `false` | yes | decay after n averaging steps min(decay, (1 + n) / (10 + n)). |
 | `learner.optim.lr` | `0.0002` | yes | learning rate of the critic and of the actor's direct gradient step. |
@@ -457,7 +470,7 @@ layer that set each key) into its output directory.
 | `learner.optim.halt_grad_norm` | `0.0` | yes | > 0: the direct actor step (learner.targets off) is not applied when the actor gradient's global norm before clipping is non-finite or above this value, and training stops (HALTED); 0: off (non-finite gradients are skipped). |
 | `learner.optim.skip_grad_norm` | `0.0` | yes | > 0: skip and count: an update whose actor gradient's global norm (with action targets: the mean regression loss) is at least this value or non-finite, or whose new actor or optimizer state is non-finite, does not apply its actor step (regression steps); training goes on; 0: off. |
 | `learner.optim.muon_rms` | `0.0` | yes | > 0: Muon (optax.contrib.muon, Newton-Schulz orthogonalisation, Nesterov momentum 0.95) on the hidden matrices of the actor's MLPs (all but each MLP's first and last layer) in the actor optimizer and the action-target regression, with the step scaled to this RMS (consistent_rms); the other actor parameters use Adam with Nesterov momentum; 0: Adam. |
-| `learner.optim.muon_precision` | `"bfloat16"` | yes | matmul precision for Muon's Newton-Schulz orthogonalisation: bfloat16 (bf16 Tensor Cores with fp32 accumulation), tf32, or fp32. Choices: bfloat16, tf32, fp32. |
+| `learner.optim.muon_precision` | `"tf32"` | yes | matmul precision for Muon's Newton-Schulz orthogonalisation: tf32 (TF32 Tensor Cores with fp32 accumulation; legacy alias bfloat16 maps to the same TF32 mode on GPU), bf16 (BF16_BF16_F32), or fp32. Choices: tf32, bf16, fp32, bfloat16. |
 | `learner.optim.mup_scale` | `false` | yes | muP step multipliers: Adam-handled hidden and output matrices step x mup_base / fan_in (input matrices, biases, normalisation parameters and Muon-handled matrices x1), in the actor, regression and critic optimizers. |
 | `learner.optim.mup_base` | `256.0` | yes | base width of the muP step multipliers. |
 | `learner.schedule.warmup_steps` | `0` | yes | linear learning-rate warmup from 0 over this many updates (with decay_steps > 0; included in decay_steps). |

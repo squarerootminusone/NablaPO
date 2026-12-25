@@ -267,7 +267,7 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
             init, xs = init + (jnp.full(n, -1, jnp.int32),), (xs, z_cont)
         if carry_cob:
             init = init + (cob_init,)
-        (state, acc, gam, total, surv, *_), outs = jax.lax.scan(step_fn, init, xs)
+        (state, acc, gam, total, surv, *_), outs = jax.lax.scan(step_fn, init, xs, unroll=cfg.unroll)
         if fast_v2:
             cob_seq = outs["cobs"]
             H_, n_, d_ = cob_seq.shape
