@@ -118,7 +118,9 @@ def actor_spec_for(env, cfg, family="enc_dec"):
     return ActorSpec(family, env.obs.hist_dim, env.obs.goal_dim, env.action_dim, tuple(a.hidden), units or a.latent,
                      env.obs.decoder_tail, a.out_scale, a.activation, a.precision, a.init, a.norm,
                      (a.input_norm and family in ("mlp", "lstm")) or (a.input_ema > 0 and family == "enc_dec"),
-                     cfg.learner.critic.norm_eps if family in ("mlp", "lstm") else 1e-5)
+                     cfg.learner.critic.norm_eps if family in ("mlp", "lstm") else 1e-5,
+                     experts=a.experts if family == "mlp" else 1,
+                     router_hidden=a.router_hidden)
 
 
 def actor_optimizer(OP, lr, eps=1e-8):

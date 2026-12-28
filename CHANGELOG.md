@@ -6,6 +6,8 @@ possible.
 
 ## Unreleased: this fork (`squarerootminusone/NablaPO`)
 
+- Opt-in Soft-MoE MLP actor (`learner.actor.experts`, default `1`; `learner.actor.router_hidden`, default `64`): runs
+  `E` parallel expert MLPs blended by a 2-layer softmax router (`nets.actor`, `policy.spec`, `policy.load`).
 - `learner.critic.multi_head`: one output head of the critic per row group of the task (`TaskEnv.row_group`, e.g. the
   object). Off by default. Tasks with an `on_update` hook also get the rows' groups (`outs["group"]`) when they are recorded.
 - Sanitized run provenance (`nablapo.core.provenance`): `Trainer.run()` writes `provenance.json` (and embeds it in

@@ -62,3 +62,27 @@ def test_loader_mlp_family(tmp_path):
         ref = np.asarray(apply(params, h, g))
     np.testing.assert_allclose(pol.act(h, g), ref, rtol=1e-5, atol=1e-6)
     np.testing.assert_allclose(pol.targets(np.array([0.5, 2.0])), [1.0, 1.0])
+
+
+def test_loader_mlp_experts(tmp_path):
+    spec = actor_net.ActorSpec("mlp", hist_dim=5, goal_dim=3, action_dim=2, hidden=(16, 16), activation="silu",
+                               norm="ln1p", init="mup", input_norm=True, precision="fp32", out_scale=0.5,
+                               experts=3, router_hidden=12)
+    params = actor_net.init(jax.random.PRNGKey(7), spec)
+    params = jax.tree_util.tree_map(lambda x: x + 0.05 * jax.random.normal(jax.random.PRNGKey(8), x.shape), params)
+    params["obs_norm"] = (jnp.linspace(-1.0, 1.0, 8), jnp.linspace(0.5, 2.0, 8))
+    apply = actor_net.make(spec)[0]
+    np.savez(tmp_path / "actor.npz", **flat_params(params))
+    pspec = {"format": FORMAT, "task": {"name": "moe", "version": 1},
+             "control": {"action_mode": "absolute", "action_origin": [0.0, 0.0], "action_scale": [1.0, 1.0]},
+             "observation": {"hist_dim": 5, "goal_dim": 3},
+             "network": {"family": "mlp", "activation": "silu", "norm": "ln1p", "input_norm": True,
+                         "input_norm_eps": 1e-8, "experts": 3, "router_hidden": 12}}
+    (tmp_path / "policy_spec.json").write_text(json.dumps(pspec))
+    pol = load(tmp_path)
+    rng = np.random.default_rng(2)
+    h = rng.normal(size=(6, 5)).astype(np.float32)
+    g = rng.normal(size=(6, 3)).astype(np.float32)
+    with jax.default_matmul_precision("highest"):
+        ref = np.asarray(apply(params, h, g))
+    np.testing.assert_allclose(pol.act(h, g), ref, rtol=1e-5, atol=1e-6)

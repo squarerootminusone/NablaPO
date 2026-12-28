@@ -255,6 +255,11 @@ class ActorConfig:
     norm: str = opt("none", "pre-activation normalisation of every hidden layer of the encoder and decoder: ln "
                             "(LayerNorm), ln1p (LayerNorm with one-pass statistics), rms (RMSNorm with bias), with "
                             "learnable gain and bias", choices=("none", "ln", "ln1p", "rms"), bitwise=True)
+    experts: int = opt(1, "> 1: soft-gated Mixture-of-Experts MLP actor (E parallel expert MLPs + 2-layer soft router "
+                          "softmax(gate(x)) from continuous observations, zero task IDs); 1: plain MLP",
+                       min=1, bitwise=True)
+    router_hidden: int = opt(64, "hidden width of the Soft-MoE router MLP when learner.actor.experts > 1",
+                             min=8, bitwise=True)
 
 
 @dataclass(frozen=True)

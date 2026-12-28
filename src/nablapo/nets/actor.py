@@ -29,6 +29,8 @@ class ActorSpec:
     norm: str = "none"
     input_norm: bool = False       # [history, goal] normalised by p["obs_norm"]
     input_norm_eps: float = 1e-8
+    experts: int = 1               # > 1: soft-gated MoE MLP (E parallel experts + continuous soft router)
+    router_hidden: int = 64
 
 
 def lstm_step(p, x, mem, precision):
@@ -90,10 +92,21 @@ def init(key, spec: ActorSpec):
             p["obs_norm"] = (jnp.zeros(spec.hist_dim), jnp.ones(spec.hist_dim))
         return p
     if spec.family == "mlp":
-        p = {"net": mlp_init(key, [spec.hist_dim + spec.goal_dim, *spec.hidden, spec.action_dim],
-                             out_scale=spec.out_scale, init=spec.init, norm=spec.norm)}
+        d = spec.hist_dim + spec.goal_dim
+        if spec.experts > 1:
+            ke, kg = jax.random.split(key)
+            ekeys = jax.random.split(ke, spec.experts)
+            exps = [mlp_init(k, [d, *spec.hidden, spec.action_dim], out_scale=spec.out_scale,
+                             init=spec.init, norm=spec.norm) for k in ekeys]
+            p = {
+                "experts": jax.tree_util.tree_map(lambda *xs: jnp.stack(xs, 0), *exps),
+                "gate": mlp_init(kg, [d, spec.router_hidden, spec.experts], out_scale=0.01,
+                                 init=spec.init, norm="none"),
+            }
+        else:
+            p = {"net": mlp_init(key, [d, *spec.hidden, spec.action_dim],
+                                 out_scale=spec.out_scale, init=spec.init, norm=spec.norm)}
         if spec.input_norm:
-            d = spec.hist_dim + spec.goal_dim
             p["obs_norm"] = (jnp.zeros(d), jnp.ones(d))
         return p
     assert spec.family == "enc_dec", spec.family
@@ -122,6 +135,10 @@ def make(spec: ActorSpec):
             if spec.input_norm:
                 mean, var = jax.lax.stop_gradient(p["obs_norm"])
                 x = jnp.clip((x - mean) / jnp.sqrt(var + spec.input_norm_eps), -10.0, 10.0)
+            if spec.experts > 1:
+                ye = jax.vmap(lambda ep: mlp(ep, x))(p["experts"])            # (E, ..., action_dim)
+                g = jax.nn.softmax(mlp_apply(p["gate"], x, spec.activation, "none", spec.precision), axis=-1)
+                return jnp.einsum("e...a,...e->...a", ye, g)
             return mlp(p["net"], x)
         return w(apply_mlp), None, None
     k = spec.decoder_tail

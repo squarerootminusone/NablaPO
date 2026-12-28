@@ -60,8 +60,13 @@ class Policy:
         self.obs_norm = (params["obs_norm/mean"].astype(np.float32), params["obs_norm/var"].astype(np.float32)) \
             if net.get("input_norm") else None
         self.norm_eps = float(net.get("input_norm_eps", 1e-8))
+        self.experts = int(net.get("experts", 1))
         if self.family == "mlp":
-            self.net = layers("net")
+            if self.experts > 1:
+                self.net_experts = layers("experts")
+                self.gate = layers("gate")
+            else:
+                self.net = layers("net")
             self.output = net.get("output") or ("tanh" if spec.get("control", {}).get("output") == "tanh" else "none")
         else:
             self.enc, self.dec = layers("enc"), layers("dec")
@@ -89,7 +94,16 @@ class Policy:
             h, g = x[..., :self.hist_dim], x[..., self.hist_dim:]
         if self.family == "mlp":
             x = np.concatenate([h, g], -1)
-            y = _mlp(self.net, x, act, self.norm)
+            if self.experts > 1:
+                logits = _mlp(self.gate, x, act, "none")
+                logits = logits - logits.max(-1, keepdims=True)
+                w = np.exp(logits)
+                w = w / w.sum(-1, keepdims=True)
+                ys = [_mlp([tuple(t[e] for t in layer) for layer in self.net_experts], x, act, self.norm)
+                      for e in range(self.experts)]
+                y = np.einsum("e...a,...e->...a", np.stack(ys, 0), w)
+            else:
+                y = _mlp(self.net, x, act, self.norm)
             return np.tanh(y) if self.output == "tanh" else y
         z = np.tanh(_mlp(self.enc, g[..., :-k] if k else g, act, self.norm))
         x = np.concatenate([z, h] + ([g[..., -k:]] if k else []), -1)

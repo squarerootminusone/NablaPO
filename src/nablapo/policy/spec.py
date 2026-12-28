@@ -46,7 +46,7 @@ def flat_params(actor):
     """{'enc/0/w': array, 'enc/0/b': ..., 'dec/...'}: the actor's parameters under flat names (normalised hidden
     layers also 'g' and 'beta')."""
     out = {}
-    for part in ("enc", "dec", "net"):
+    for part in ("enc", "dec", "net", "experts", "gate"):
         for i, layer in enumerate(actor.get(part, [])):
             for name, x in zip(("w", "b", "g", "beta"), layer):
                 out[f"{part}/{i}/{name}"] = np.asarray(x, np.float32)

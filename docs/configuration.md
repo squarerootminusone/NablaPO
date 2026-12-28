@@ -490,6 +490,8 @@ layer that set each key) into its output directory.
 | `learner.actor.input_ema` | `0.0` | yes | > 0: enc_dec actors: inputs [history, goal] normalised by a running mean and variance (eps 1e-5, clipped to +-10), set from the first batch of reset states and then updated after every update as an EMA with this rate over the policy observations of the batch's current states; not with learner.window.hoist_encoder; 0: off. |
 | `learner.actor.activation` | `"elu"` | yes | hidden activation of the encoder and decoder. Choices: elu, silu. |
 | `learner.actor.norm` | `"none"` | yes | pre-activation normalisation of every hidden layer of the encoder and decoder: ln (LayerNorm), ln1p (LayerNorm with one-pass statistics), rms (RMSNorm with bias), with learnable gain and bias. Choices: none, ln, ln1p, rms. |
+| `learner.actor.experts` | `1` | yes | > 1: soft-gated Mixture-of-Experts MLP actor (E parallel expert MLPs + 2-layer soft router softmax(gate(x)) from continuous observations, zero task IDs); 1: plain MLP. |
+| `learner.actor.router_hidden` | `64` | yes | hidden width of the Soft-MoE router MLP when learner.actor.experts > 1. |
 
 ## `[wm]`
 
