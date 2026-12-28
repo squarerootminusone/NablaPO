@@ -59,6 +59,8 @@ G1 with two hands on `main` with `learner.critic.multi_head` (28 Dec 2026, 1× G
 | Sharpa W02 | 333 | 303 | -9% |
 | Dex5-1 | 330 | 300 | -9% |
 
+The mirror loss (`learner.targets.mirror_loss`) in one policy pass over the rows and their mirror images instead of two saves another 1.7 ms on Dex5-S and 1.9 ms on Sharpa W02 (353.8 to 352.1, 301.8 to 299.9; same formula, other order of sums).
+
 About 20 of the 30 ms are Muon in TF32 (Dex5-S from scratch: 389, `main` with `muon_precision="fp32"` 379, with `"tf32"` 359).
 
 ---
@@ -108,7 +110,6 @@ GH200, P2P tools, 1,024 worlds (JAX `0.12.0.1` on top of `CONCURRENT` = `106.6 m
 |---|---:|---|---|
 | Upgrade to **JAX 0.12.2** and plan **CUDA 13** wheel migration | -27 ms at 4,096w (`256.2 → 229.1`); -0.4 ms at 1,024w | may change | `0.12.2` is the **last** JAX release whose CUDA 12 wheels run on GH200; next JAX releases require CUDA 13 + NablaEngine rebuild |
 | True `bf16` Muon (`learner.optim.muon_precision="bf16"`) | ~0.7 ms (P2P), larger on bigger nets | change | Needs seed-matched learning check before changing `"tf32"` default |
-| `perf/mirror-one-pass` (branch, tested, not merged): `learner.targets.mirror_loss` applies the policy once to the rows and their mirror images instead of twice; XLA joined and split the two passes at every layer | 1.7 ms (Dex5-S) and 1.9 ms (Sharpa W02) of 354 and 302 ms per update on the G1 with two hands, 1,024w; policy and critic fits 2 to 3 ms shorter in the trace | change (other order of sums; 1e-7 after 3 steps of a small test) | Same formula; faster in all four pairs measured |
 | Replace `jax.pmap` with `jax.shard_map` in `core/trainer.py` | ~0 ms | same | Compile-time sharding checks, multi-node path, gradient accumulation without extra collectives |
 | Fused LayerNorm backward kernel (Pallas / CuTe DSL) | ~2 ms est. (of ~6 ms norm grad sums) | change | GPU-specific maintenance; only if policy/critic fit dominates |
 | Move step obs/reward/goal into CUDA (`jax.executor` in JAX `0.12.2+`) | ~6 ms est. (of ~13 ms P2P rollout+bwd XLA) | change | Wait until task rewards settle |
