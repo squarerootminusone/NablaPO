@@ -239,13 +239,18 @@ def make_update(cfg, horizon, n, cot_clip, decay_steps, action_scale, actor_appl
             else:
                 hb, gb = h_flat[idx].astype(jnp.float32), g_flat[idx].astype(jnp.float32)
 
+                if sym > 0:  # one pass over both (two: XLA joins and splits them per layer)
+                    hb, gb = (jnp.concatenate([x, m]) for x, m in ((hb, mirror.hist(hb)), (gb, mirror.goal(gb))))
+
                 def lf(q):
                     out = actor_apply(q, hb, gb)
+                    if sym > 0:
+                        out, out_m = jnp.split(out, 2)
                     err = (out - yb) * action_scale
                     loss = row_loss(err, wb)
                     if sym > 0:  # pi(o) = M pi(M o); both sides get the gradient
                         ws = wb * symw_flat[idx]
-                        d = (out - mirror.action(actor_apply(q, mirror.hist(hb), mirror.goal(gb)))) * action_scale
+                        d = (out - mirror.action(out_m)) * action_scale
                         loss = loss + sym * jnp.sum(ws * jnp.mean(d ** 2, -1)) / jnp.maximum(jnp.sum(ws), 1.0)
                     return loss
 
