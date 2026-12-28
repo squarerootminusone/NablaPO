@@ -1,0 +1,99 @@
+# NablaPO Performance Guide (JAX / XLA / Learner)
+
+How to configure and profile the JAX/XLA learner side of NablaPO, what landed on `main`, what failed, and what remains open. Record every new measurement here in git (with provenance: `NablaPO` SHA, `NablaEngine` SHA, task repo SHA, `XLA_FLAGS`, `DK_*`, `remat`, JAX/CUDA version) — not in harness-private memory.
+
+Related layer docs:
+- JAX / XLA / Optax / multi-GPU learner (this file): `NablaPO/PERFORMANCE.md`
+- Engine CUDA / FFI / `DK_*` / profiler usage: `NablaEngine/PERFORMANCE.md`
+- Task E2E baselines & physics presets: `SuperPlay/PERFORMANCE.md`
+
+---
+
+## Recommended Runtime Settings (GH200)
+
+```bash
+export XLA_FLAGS="--xla_gpu_enable_command_buffer=+WHILE,+CUSTOM_CALL --xla_gpu_command_buffer_scheduling_mode=CONCURRENT --xla_gpu_graph_min_graph_size=1"
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+export NABLAPO_HOST_AHEAD=1
+```
+
+Key learner knobs:
+- `learner.optim.muon_precision`: default `"tf32"` (runs TF32 Newton-Schulz on Tensor Cores). `"bf16"` runs real `BF16_BF16_F32` (slightly faster, changes digits; legacy `"bfloat16"` also mapped to TF32 in JAX).
+- `learner.window.remat`: `false` when GPU memory allows (e.g. 96 GB GH200); when `true`, ensure any step outputs read by reward gradients (e.g. contact table in `NablaEngine m39+`) are named for `remat_policy` so the forward does not run twice.
+- `learner.window.unroll`: **keep at `1`** when `CONCURRENT` command buffers are enabled. `unroll=2 + CONCURRENT` deadlocks (GPU sits at 0% right after `compiled the update`) on both JAX `0.12.0.1` and `0.12.2` (3/3 from-scratch runs hung within 17 s on `m33`), and dropping `CONCURRENT` costs `+8 ms/update`.
+
+---
+
+## What Landed on `main` (25 Dec 2026)
+
+Six bit-identical changes landed in `cc5bc9b` (`NablaPO`) + `df282a2` (`SuperPlay`), followed by `muon_precision="tf32"`/`"bf16"`, native `jax.pmap` multi-GPU, and CPU safety guards (`jax_transfer_guard_device_to_host`, `jax_debug_key_reuse`, max trace count for `critic.fit`).
+
+Measured on GH200 (JAX `0.12.0.1`, P2P tools, `ms/update`, bit-identical logs and 184/184 checkpoint arrays):
+
+| Case | Before | After | Change |
+|---|---:|---:|---:|
+| 1× GH200, 1,024 worlds (trained policy) | 113.0 | 96.6 | -14.5% |
+| 1× GH200, 2,048 worlds | 154.3 | 137.6 | -10.8% |
+| 1× GH200, 4,096 worlds | 276.7 | 256.2 | -7.4% |
+| 1× GH200, G1 two hands (1,024 worlds) | 473.8 | 438.8 | -7.4% |
+| 4× GH200, 4×1,024 worlds | 145.3 | 105.7 | -27.2% |
+| 4× GH200, 4×2,048 worlds | 187.5 | 146.8 | -21.7% |
+| 4× GH200, G1 two hands (4×1,024 worlds) | 515.7 | 445.8 | -13.6% |
+
+Breakdown of the six changes:
+1. **Concurrent CUDA graphs (`CONCURRENT`):** ~9 ms/update on 1 GPU.
+2. **`jax.lax.optimization_barrier` before small scalar reductions:** ~5 ms (1k) / ~6 ms (2k).
+3. **Save `late_draws` and `curriculum` for backward:** ~2 ms (1 GPU) / ~12 ms (4 GPUs).
+4. **Static logging flag in `j_post` (`core/trainer.py`):** 1–2 ms (eliminates host sync on non-log updates).
+5. **Single batched host copy for log row (`to_host` in `core/tree.py`):** 0.6 ms (1 GPU) / ~14 ms (4 GPUs).
+6. **Two packed arrays per step across GPUs (`_gpu_max`, `_gpu_sum`):** ~13 ms on 4 GPUs.
+
+---
+
+## Traps & Measurement Rules
+
+- **Do not use `update_s` from `log.jsonl` for timing:** JAX returns asynchronously before GPU work finishes, while logging updates wait for queued updates (can read 2× too high). Always divide `wall_s` deltas between log rows by the update delta.
+- **Bitwise verification requires fixed matmul autotuning:** use `--xla_gpu_autotune_level=0` (slow, for bit checks only) or share a single `JAX_COMPILATION_CACHE_DIR` across arms; otherwise XLA picks cuBLAS kernels by timing and last bits differ.
+- **Small reductions fuse per-world work onto 1 SM block:** wrap inputs in `jax.lax.optimization_barrier` before reducing across worlds.
+- **Multi-GPU (`pmap`) graph splits:** passing several scalars to an all-reduce hits NCCL and breaks CUDA graph capture on every step; pack scalars into one array so XLA uses its in-graph reduction. Avoid `a[0]` on sharded arrays (triggers an all-gather per value); use `addressable_data(0)`.
+- **Never keep long-lived out-of-tree forks:** G1 runs on an older fork (created for `learner.actor.experts` before `cc5bc9b`) missed both TF32 Muon (~20 ms/update) and batched D2H (~10 ms idle). Merge task extensions opt-in onto `NablaPO main`.
+- **CUDA-graph hang recovery:** if a run hangs at 0% GPU right after `compiled the update`, drop `--xla_gpu_command_buffer_scheduling_mode=CONCURRENT` first (or scope it via per-function AOT compile options).
+
+---
+
+## Tried Without Success
+
+GH200, P2P tools, 1,024 worlds (JAX `0.12.0.1` on top of `CONCURRENT` = `106.6 ms`, unless noted):
+
+| Idea | ms/update | Same digits? |
+|---|---:|---|
+| Input buffer donation | 106.3 | yes |
+| Compiler effort `-O3` | 106.1 | yes |
+| XLA's own rematerialization off | 106.3 | yes |
+| Double-buffered loops | 107.4 | yes |
+| Single-kernel RNG | 132.0 | yes |
+| `prevent_cse=False` (merge recomputed code) | 104.9 | no |
+| Saving matrix products | 105.9 | no |
+| Static slices for joint indices | 106.7 | no |
+| Fusing kernels of equal shape | 110.0 | no |
+| Small sums written out by hand | 110.1 | no |
+| `jax_remat3` | 138.1 | no |
+| Critic fit on a second stream via `jax.executor` (JAX `0.12.2`, vs `96.2`) | 98.8 | no |
+| Dropping linear bias before LayerNorm (JAX `0.12.2`, vs `91.4`) | no gain | no |
+| 4 GPUs: latency-hiding scheduler (vs `105.9`) | 105.0 | yes |
+| 4 GPUs: no curriculum exchange (vs `105.9`) | 105.0 | no |
+| 4 GPUs: NCCL inside CUDA graphs | fails | — |
+
+---
+
+## Open Leads
+
+| Lead | Expected saving | Digits | Notes |
+|---|---:|---|---|
+| Merge task extensions (e.g. `learner.actor.experts`) onto `NablaPO main` | ~20–30 ms on G1 | — | Unblocks `cc5bc9b` + TF32 Muon on G1 runs |
+| Upgrade to **JAX 0.12.2** and plan **CUDA 13** wheel migration | -27 ms at 4,096w (`256.2 → 229.1`); -0.4 ms at 1,024w | may change | `0.12.2` is the **last** JAX release whose CUDA 12 wheels run on GH200; next JAX releases require CUDA 13 + NablaEngine rebuild |
+| True `bf16` Muon (`learner.optim.muon_precision="bf16"`) | ~0.7 ms (P2P), larger on bigger nets | change | Needs seed-matched learning check before changing `"tf32"` default |
+| Replace `jax.pmap` with `jax.shard_map` in `core/trainer.py` | ~0 ms | same | Compile-time sharding checks, multi-node path, gradient accumulation without extra collectives |
+| Fused LayerNorm backward kernel (Pallas / CuTe DSL) | ~2 ms est. (of ~6 ms norm grad sums) | change | GPU-specific maintenance; only if policy/critic fit dominates |
+| Move step obs/reward/goal into CUDA (`jax.executor` in JAX `0.12.2+`) | ~6 ms est. (of ~13 ms P2P rollout+bwd XLA) | change | Wait until task rewards settle |
+| Multi-update compiled loop (PureJaxRL style) | ≤1.7 ms | same | Ceiling is between-program idle; loses flexible logging/checkpointing — leave off |
