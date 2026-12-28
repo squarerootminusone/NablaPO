@@ -151,6 +151,9 @@ class CriticConfig:
     bins: int = opt(101, "number of bins for learner.critic.loss = twohot", min=5, bitwise=True)
     symlog_bound: float = opt(10.0, "half-range B of symlog bin grid [-B, B] for loss = twohot (symexp(10) = 22025)",
                               min=1.0, bitwise=True)
+    multi_head: bool = opt(False, "one output head (its own bins with loss = twohot) per row group of the task "
+                           "(TaskEnv.row_group, e.g. the object), so that groups with high returns don't squeeze the "
+                           "value scale of the others", bitwise=True)
 
 
 @dataclass(frozen=True)

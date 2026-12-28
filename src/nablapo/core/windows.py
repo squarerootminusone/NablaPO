@@ -92,7 +92,7 @@ def termination_penalty(hazard, thresholds, weight, offsets, dt):
 
 def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre=False, record_obs=False,
                 remat_policy=None, skip=None, eps=1e-5, wmodel=None, record_aux=False, record_sym=False,
-                record_shift=False, record_post=True):
+                record_shift=False, record_post=True, multi_head=False):
     """The window objective: rollout(actor, critic, cnorm, start, reset_state, key, tables, probe=None, delta=None)
     -> (-J, (final state, per-step records)), J the mean over envs of the discounted window return.
 
@@ -104,19 +104,20 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
     mirror-loss row weight (TaskEnv.mirror_weight) of each step's observed state. record_shift: record the task's
     setpoint-range shift (TaskEnv.action_shift) of each step's state (learner.targets.clip_to_range).
     cfg.fail_penalty: the actor objective's reward r - P (1 - c(s')) with P = tables["learner/fail_pen"] (a live
-    scalar, 0 before its start update) and c the task's smooth survival (TaskEnv.survival); the records keep r."""
+    scalar, 0 before its start update) and c the task's smooth survival (TaskEnv.survival); the records keep r.
+    multi_head: critic_apply(params, x, g) values a state with the head of its group g (TaskEnv.row_group)."""
     from .critic import normalize as _normalize
     normalize = lambda nrm, x: _normalize(nrm, x, eps)  # noqa: E731
     act_apply, act_encode, act_decode = actor_fns
     horizon = cfg.horizon
     tail = env.obs.decoder_tail
     hoist = cfg.hoist_encoder
-    grouped = cfg.group_stats
+    grouped = cfg.group_stats or multi_head
     mem = getattr(env, "mem_dim", 0)  # recurrent actors: the last mem entries of the action are the new memory
     assert not mem or (not hoist and wmodel is None and not grouped), "recurrent actors: plain windows only"
     if grouped:
         assert hasattr(env, "row_group") and getattr(env, "row_groups", 0) > 0, \
-            "learner.window.group_stats needs a task with TaskEnv.row_group and row_groups"
+            "learner.window.group_stats and critic.multi_head need a task with TaskEnv.row_group and row_groups"
     pen_on = cfg.term_penalty > 0
     fail_on = bool(cfg.fail_penalty)
     if fail_on:
@@ -133,7 +134,10 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
         f = batched(env, tables)
         e = f["env"]
         n = jax.tree_util.tree_leaves(state)[0].shape[0] if not hasattr(state, "index") else state.index.shape[0]
-        V = lambda s: critic_apply(critic, normalize(cnorm, f["critic_obs"](s)))  # noqa: E731
+        head = lambda s: jax.vmap(e.row_group)(s) if multi_head else None  # noqa: E731
+        # (the group only with multi_head: a task may wrap critic_apply(params, x))
+        value = lambda x, g: critic_apply(critic, normalize(cnorm, x), *((g,) if multi_head else ()))  # noqa: E731
+        V = lambda s: value(f["critic_obs"](s), head(s))  # noqa: E731
         if hoist:
             z_cont = act_encode(actor, e.static_goals(state.index, horizon))
             z_rst = act_encode(actor, e.static_goals(reset_state.index, horizon))
@@ -164,7 +168,7 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
                 a = a + cfg.act_noise * jax.random.normal(jax.random.fold_in(k, 7), a.shape)
             grp = jax.vmap(e.row_group)(state) if grouped else None
             if cfg.cot_clip > 0:
-                a = clip_rows_to_median(a, cfg.cot_clip, probe, grp, env.row_groups if grouped else 1)
+                a = clip_rows_to_median(a, cfg.cot_clip, probe, *((grp, env.row_groups) if cfg.group_stats else ()))
             if d is not None:
                 a = a + d
             if mem:
@@ -186,6 +190,7 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
             if fail_on:
                 svx = e.survival(s2, tuple(cfg.fail_tau))
                 r_a = r - tables["learner/fail_pen"] * (1.0 - jnp.where(jnp.isfinite(svx), svx, 0.0))
+            grp2 = head(s2)
             if fast_v2:
                 cob = jax.lax.stop_gradient(f["critic_obs"](s2))
                 acc = acc + gam * surv * r_a
@@ -194,10 +199,10 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
                 total = total + jnp.where(done, acc, 0.0)
             else:
                 cob = f["critic_obs"](s2)
-                v2 = critic_apply(critic, normalize(cnorm, cob))
+                v2 = value(cob, grp2)
                 if pre:
                     cob_pre = f["critic_obs"](state)
-                    v_pre = critic_apply(critic, normalize(cnorm, cob_pre))
+                    v_pre = value(cob_pre, grp)
                     v_gap = jax.lax.stop_gradient(v2 - v_pre)
                     v2 = jnp.where(trunc, v_pre, v2)
                 v2 = jnp.where(jnp.isfinite(v2), v2, 0.0)
@@ -250,6 +255,8 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
                 out["symw"] = jax.lax.stop_gradient(jax.vmap(e.mirror_weight)(state))
             if grouped:
                 out["group"] = grp
+            if multi_head:
+                out["group_post"] = grp2
             nxt_c = (s_next, acc, gam, total, surv)
             if hoist:  # steps since the env's last reset (-1: not reset in this window)
                 jr = jnp.where(done, 0, jnp.where(jr >= 0, jr + 1, -1))
@@ -273,8 +280,8 @@ def make_window(env, cfg, gamma, actor_fns, critic_apply, g_max=None, record_pre
             H_, n_, d_ = cob_seq.shape
             tot_rows = H_ * n_
             chunks = 4 if tot_rows >= 4096 and tot_rows % 4 == 0 else H_
-            v2 = jax.lax.map(lambda c: critic_apply(critic, normalize(cnorm, c)),
-                             cob_seq.reshape(chunks, tot_rows // chunks, d_)).reshape(H_, n_)
+            gs = outs["group_post"].reshape(chunks, tot_rows // chunks) if multi_head else None
+            v2 = jax.lax.map(lambda c: value(*c), (cob_seq.reshape(chunks, tot_rows // chunks, d_), gs)).reshape(H_, n_)
             v2 = jax.lax.stop_gradient(jnp.where(jnp.isfinite(v2), v2, 0.0))
             if g_max is not None:
                 v2 = jnp.clip(v2, -g_max, g_max)

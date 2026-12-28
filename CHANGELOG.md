@@ -6,6 +6,8 @@ possible.
 
 ## Unreleased: this fork (`squarerootminusone/NablaPO`)
 
+- `learner.critic.multi_head`: one output head of the critic per row group of the task (`TaskEnv.row_group`, e.g. the
+  object). Off by default. Tasks with an `on_update` hook also get the rows' groups (`outs["group"]`) when they are recorded.
 - Sanitized run provenance (`nablapo.core.provenance`): `Trainer.run()` writes `provenance.json` (and embeds it in
   `run.jsonl` plus a startup summary line) with git SHAs + dirty flags for `nablapo`, `nablaengine`, and external task
   packages, runtime/GPU versions, learner settings, and path-redacted `XLA_FLAGS` / `DK_*` env vars.

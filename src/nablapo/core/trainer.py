@@ -161,12 +161,15 @@ class Trainer:
 
         spec = actor_spec_for(env, cfg, self.task.actor_family)
         act_apply, act_encode, act_decode = actor_net.make(spec)
-        crit_apply = critic_net.make(L.actor.precision, C.activation, C.norm, C.loss, C.bins, C.symlog_bound)
-        crit_raw = critic_net.make_raw(L.actor.precision, C.activation, C.norm, C.loss)
+        heads = getattr(env, "row_groups", 0) if C.multi_head else 1
+        assert heads > 0, "learner.critic.multi_head needs a task with TaskEnv.row_group and row_groups"
+        assert not C.multi_head or cfg.wm.mode == "off", "learner.critic.multi_head: not with a world model"
+        crit_apply = critic_net.make(L.actor.precision, C.activation, C.norm, C.loss, C.bins, C.symlog_bound, heads)
+        crit_raw = critic_net.make_raw(L.actor.precision, C.activation, C.norm, C.loss, C.bins, heads)
         key = jax.random.PRNGKey(cfg.run.seed)
         key, ka, kc = jax.random.split(key, 3)
         actor = actor_net.init(ka, spec)
-        crit_out = C.bins if C.loss == "twohot" else 1
+        crit_out = (C.bins if C.loss == "twohot" else 1) * heads
         critic = critic_net.init(kc, env.obs.critic_dim, C.hidden, C.init, C.norm, C.out_scale, out_dim=crit_out)
         key = jax.random.fold_in(key, 0)
 
@@ -205,8 +208,10 @@ class Trainer:
             actor_in, st_a_in, opt_in = actor, st_a, buf.get("opt")
             reset_state = jax.lax.stop_gradient(sample_resets(k1, probs, tables, n))
             if use_replay:
-                v_fn = (lambda s_: crit_apply(critic, critic_mod.normalize(
-                    cnorm, batched(env, tables)["critic_obs"](s_), C.norm_eps))) if K.low_val_temp > 0 else None
+                fns = batched(env, tables)
+                v_fn = (lambda s_: crit_apply(critic, critic_mod.normalize(cnorm, fns["critic_obs"](s_), C.norm_eps),
+                                              jax.vmap(fns["env"].row_group)(s_) if C.multi_head else None)
+                        ) if K.low_val_temp > 0 else None
                 start = collector.draw_starts(env, pool, ptr, n, k3, tables, **start_kw,
                                               merge=stream.merge if stream is not None else None,
                                               v_fn=v_fn, low_val_temp=K.low_val_temp,
@@ -292,8 +297,10 @@ class Trainer:
             if T.enabled and T.adapt:
                 stats["lr_mult"] = buf["lr_mult"]
                 buf = targets_mod.adapt_rate(T, buf, stats["dq_rms"], S.warmup_steps)
-            for k in ("hist", "goal", "a_pi", "symw", "group", "a_shift"):
+            for k in ("hist", "goal", "a_pi", "symw", "a_shift"):
                 outs.pop(k, None)
+            if not (C.multi_head or keep_terms):  # (Task.on_update may read the groups)
+                outs.pop("group", None)
             return actor, st_a, state, outs, loss, gnorm, buf, stats
 
         actor_step_img = None
@@ -689,7 +696,8 @@ class Trainer:
                              record_pre=C.state == "pre" or C.norm_source == "pre", record_obs=T.enabled,
                              remat_policy=remat_policy, skip=skip, eps=C.norm_eps, wmodel=wmodel,
                              record_aux=bool(aux_models), record_sym=T.enabled and T.mirror_loss > 0,
-                             record_shift=T.enabled and T.clip_to_range, record_post=record_post)
+                             record_shift=T.enabled and T.clip_to_range, record_post=record_post,
+                             multi_head=C.multi_head)
         fit_critic = critic_mod.make_fit(C, L.gamma, crit_apply, opt_c, critic_raw=crit_raw,
                                          bf16_x=(L.actor.precision == "bf16x"), dp_axis=dp_axis)
         mlp_raw = None

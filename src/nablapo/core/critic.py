@@ -81,16 +81,20 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False, dp_ax
         if bf16_x:
             x = x.astype(jnp.bfloat16)
         y = tgt.reshape(-1)
+        # multi_head: the head of each row, the group of the state that it is the value of
+        grp = outs["group" if cfg.state == "pre" else "group_post"].reshape(-1) if cfg.multi_head else None
+        pick = lambda i: None if grp is None else grp[i]  # noqa: E731
         m = x.shape[0]
         mb = m // cfg.minibatches
 
-        def quality(c, x, y):  # in minibatch-sized chunks: one pass over every sample at once can exceed GPU memory
+        def quality(c, x, y, grp):  # in minibatch-sized chunks: one pass over every sample at once can exceed GPU memory
             k = cfg.minibatches
             full = mb * k
-            se = jnp.sum(jax.lax.map(lambda xy: jnp.sum((critic_apply(c, xy[0]) - xy[1]) ** 2),
-                                     (x[:full].reshape(k, mb, -1), y[:full].reshape(k, mb))))
+            rows = lambda g: None if g is None else g[:full].reshape(k, mb)  # noqa: E731
+            se = jnp.sum(jax.lax.map(lambda xy: jnp.sum((critic_apply(c, xy[0], xy[2]) - xy[1]) ** 2),
+                                     (x[:full].reshape(k, mb, -1), y[:full].reshape(k, mb), rows(grp))))
             if full < m:
-                se = se + jnp.sum((critic_apply(c, x[full:]) - y[full:]) ** 2)
+                se = se + jnp.sum((critic_apply(c, x[full:], pick(slice(full, None))) - y[full:]) ** 2)
             mse = se / m
             if dp_axis is not None:
                 mse = jax.lax.pmean(mse, dp_axis)
@@ -102,19 +106,19 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False, dp_ax
         def logged(c):  # between barriers: compiled on its own, so the logged digits don't depend on the code around it
             if not eval_fit:
                 return jnp.zeros(2, jnp.float32)
-            return jax.lax.optimization_barrier(quality(*jax.lax.optimization_barrier((c, x, y))))
+            return jax.lax.optimization_barrier(quality(*jax.lax.optimization_barrier((c, x, y, grp))))
 
         q0 = logged(critic)
 
         if loss_kind == "mse":
-            def loss_fn(c, xb, yb):
-                return jnp.mean((critic_apply(c, xb) - yb) ** 2)
+            def loss_fn(c, xb, yb, gb):
+                return jnp.mean((critic_apply(c, xb, gb) - yb) ** 2)
         elif loss_kind == "symlog":
-            def loss_fn(c, xb, yb):
-                return jnp.mean((raw_apply(c, xb) - symlog(yb)) ** 2)
+            def loss_fn(c, xb, yb, gb):
+                return jnp.mean((raw_apply(c, xb, gb) - symlog(yb)) ** 2)
         elif loss_kind == "twohot":
-            def loss_fn(c, xb, yb):
-                logits = raw_apply(c, xb)
+            def loss_fn(c, xb, yb, gb):
+                logits = raw_apply(c, xb, gb)
                 z = jnp.clip(symlog(yb), grid[0], grid[-1])
                 pos = (z - grid[0]) / step
                 lo = jnp.clip(jnp.floor(pos).astype(jnp.int32), 0, cfg.bins - 2)
@@ -133,7 +137,7 @@ def make_fit(cfg, gamma, critic_apply, opt, critic_raw=None, bf16_x=False, dp_ax
             def mini(carry, i):
                 c, s = carry
                 idx = jax.lax.dynamic_slice(perm, (i * mb,), (mb,))
-                lb, g = jax.value_and_grad(loss_fn)(c, x[idx], y[idx])
+                lb, g = jax.value_and_grad(loss_fn)(c, x[idx], y[idx], pick(idx))
                 if dp_axis is not None:
                     g = jax.lax.pmean(g, dp_axis)
                     lb = jax.lax.pmean(lb, dp_axis)

@@ -452,6 +452,7 @@ layer that set each key) into its output directory.
 | `learner.critic.loss` | `"mse"` | yes | critic loss / value parameterization: mse (scalar MSE), symlog (scalar MSE in symlog space, V = symexp(z)), or twohot (distributional two-hot cross-entropy over symlog bins). Choices: mse, symlog, twohot. |
 | `learner.critic.bins` | `101` | yes | number of bins for learner.critic.loss = twohot. |
 | `learner.critic.symlog_bound` | `10.0` | yes | half-range B of symlog bin grid [-B, B] for loss = twohot (symexp(10) = 22025). |
+| `learner.critic.multi_head` | `false` | yes | one output head (its own bins with loss = twohot) per row group of the task (TaskEnv.row_group, e.g. the object), so that groups with high returns don't squeeze the value scale of the others. |
 | `learner.collector.replay_steps` | `0` | yes | rows of the FIFO replay of collector states (each row one collector step of all collector envs); 0: no collector, windows continue from the previous window's end state. |
 | `learner.collector.envs` | `0` | yes | collector environments (0: learner.num_envs). |
 | `learner.collector.noise` | `0.1` | yes | standard deviation of the collector's Gaussian action noise (action units). |
