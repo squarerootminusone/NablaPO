@@ -93,6 +93,7 @@ GH200, P2P tools, 1,024 worlds (JAX `0.12.0.1` on top of `CONCURRENT` = `106.6 m
 | `jax_remat3` | 138.1 | no |
 | Critic fit on a second stream via `jax.executor` (JAX `0.12.2`, vs `96.2`) | 98.8 | no |
 | Dropping linear bias before LayerNorm (JAX `0.12.2`, vs `91.4`) | no gain | no |
+| Closed-form gradient of a hidden layer (bias, `ln1p`, SiLU) as one `custom_vjp`; also with a barrier so that both passes compute the cotangent themselves (one policy step of the G1, compiled only) | not timed: XLA reads 1,389 and 1,390 MB instead of 1,088 and writes 433 and 837 instead of 434 | no |
 | 4 GPUs: latency-hiding scheduler (vs `105.9`) | 105.0 | yes |
 | 4 GPUs: no curriculum exchange (vs `105.9`) | 105.0 | no |
 | 4 GPUs: NCCL inside CUDA graphs | fails | — |
