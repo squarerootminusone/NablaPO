@@ -95,6 +95,8 @@ GH200, P2P tools, 1,024 worlds (JAX `0.12.0.1` on top of `CONCURRENT` = `106.6 m
 | Dropping linear bias before LayerNorm (JAX `0.12.2`, vs `91.4`) | no gain | no |
 | 4 GPUs: latency-hiding scheduler (vs `105.9`) | 105.0 | yes |
 | 4 GPUs: no curriculum exchange (vs `105.9`) | 105.0 | no |
+| G1 with two hands: `--xla_gpu_enable_triton_gemm=false` (XLA splits Muon's 512 × 512 products into 4 partial sums and adds them in a kernel of their own) | ±0: 1.3% slower on Dex5-S, 0.1% slower on Sharpa W02 | changes |
+| `--xla_gpu_enable_split_k_autotuning=false` for the same | refused by this XLA (`Unknown flag`), although the name is in the library | — |
 | 4 GPUs: NCCL inside CUDA graphs | fails | — |
 
 ---
@@ -105,6 +107,7 @@ GH200, P2P tools, 1,024 worlds (JAX `0.12.0.1` on top of `CONCURRENT` = `106.6 m
 |---|---:|---|---|
 | Upgrade to **JAX 0.12.2** and plan **CUDA 13** wheel migration | -27 ms at 4,096w (`256.2 → 229.1`); -0.4 ms at 1,024w | may change | `0.12.2` is the **last** JAX release whose CUDA 12 wheels run on GH200; next JAX releases require CUDA 13 + NablaEngine rebuild |
 | True `bf16` Muon (`learner.optim.muon_precision="bf16"`) | ~0.7 ms (P2P), larger on bigger nets | change | Needs seed-matched learning check before changing `"tf32"` default |
+| `perf/mirror-one-pass` (branch, tested, not merged): `learner.targets.mirror_loss` applies the policy once to the rows and their mirror images instead of twice; XLA joined and split the two passes at every layer | 1.7 ms (Dex5-S) and 1.9 ms (Sharpa W02) of 354 and 302 ms per update on the G1 with two hands, 1,024w; policy and critic fits 2 to 3 ms shorter in the trace | change (other order of sums; 1e-7 after 3 steps of a small test) | Same formula; faster in all four pairs measured |
 | Replace `jax.pmap` with `jax.shard_map` in `core/trainer.py` | ~0 ms | same | Compile-time sharding checks, multi-node path, gradient accumulation without extra collectives |
 | Fused LayerNorm backward kernel (Pallas / CuTe DSL) | ~2 ms est. (of ~6 ms norm grad sums) | change | GPU-specific maintenance; only if policy/critic fit dominates |
 | Move step obs/reward/goal into CUDA (`jax.executor` in JAX `0.12.2+`) | ~6 ms est. (of ~13 ms P2P rollout+bwd XLA) | change | Wait until task rewards settle |
