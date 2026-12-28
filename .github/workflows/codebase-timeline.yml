@@ -1,4 +1,4 @@
-# Rebuild codebase_timeline.html at the repo root on pushes to main using the shared builder
+# Rebuild docs/codebase_timeline.html on pushes to main using the shared builder
 # from squarerootminusone.github.io.
 name: Codebase timeline
 
@@ -34,15 +34,15 @@ jobs:
       - name: Build codebase_timeline.html
         run: |
           curl -fsSL https://raw.githubusercontent.com/squarerootminusone/squarerootminusone.github.io/main/tools/build_codebase_timeline.py -o /tmp/build_codebase_timeline.py
-          python /tmp/build_codebase_timeline.py --repo . --config docs/timeline.json --out codebase_timeline.html
+          python /tmp/build_codebase_timeline.py --repo . --config docs/timeline.json --out docs/codebase_timeline.html
       - name: Commit updated codebase_timeline.html
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet codebase_timeline.html; then
+          if git diff --quiet docs/codebase_timeline.html; then
             echo "codebase_timeline.html unchanged"
             exit 0
           fi
-          git add codebase_timeline.html
+          git add docs/codebase_timeline.html
           git commit -m "Update codebase_timeline.html (${GITHUB_SHA:0:7}) [skip ci]"
           git push origin HEAD:main
