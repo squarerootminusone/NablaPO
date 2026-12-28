@@ -1,6 +1,6 @@
 # NablaPO Performance Guide (JAX / XLA / Learner)
 
-How to configure and profile the JAX/XLA learner side of NablaPO, what landed on `main`, what failed, and what remains open. Record every new measurement here in git (with provenance: `NablaPO` SHA, `NablaEngine` SHA, task repo SHA, `XLA_FLAGS`, `DK_*`, `remat`, JAX/CUDA version) — not in harness-private memory.
+How to configure and profile the JAX/XLA learner side of NablaPO, what landed on `main`, what failed, and what remains open. `Trainer.run()` automatically writes a sanitized, path-free `provenance.json` into every run output directory (and logs a one-line summary at startup; standalone scripts can call `nablapo.core.provenance.collect()`). Quote that tuple in every benchmark table here in git — not in harness-private memory.
 
 Related layer docs:
 - JAX / XLA / Optax / multi-GPU learner (this file): `NablaPO/PERFORMANCE.md`

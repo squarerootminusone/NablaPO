@@ -6,6 +6,9 @@ possible.
 
 ## Unreleased: this fork (`squarerootminusone/NablaPO`)
 
+- Sanitized run provenance (`nablapo.core.provenance`): `Trainer.run()` writes `provenance.json` (and embeds it in
+  `run.jsonl` plus a startup summary line) with git SHAs + dirty flags for `nablapo`, `nablaengine`, and external task
+  packages, runtime/GPU versions, learner settings, and path-redacted `XLA_FLAGS` / `DK_*` env vars.
 - Configs and evaluation protocols may be YAML (`.yaml`, `.yml`) as well as TOML, also as each other's `base`; numbers and
   booleans read as in TOML (`6e-4` is a number, `on` a word). A `.toml` path whose file is now `.yaml` still resolves. Needs
   PyYAML.

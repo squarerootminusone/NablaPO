@@ -8,8 +8,9 @@ Every update:
   - the actor is updated from the window: PODS-style action targets (learner.targets) or one Adam step on the window
     gradient;
   - the critic is fit on the window's TD(lambda) targets; the critic-input normaliser and the reset sampler update.
-Outputs in run.out: config.resolved.toml, config.json, log.jsonl, ckpt/actor_<update>.npz (light checkpoints, every
-run.ckpt_every updates) with policy_spec.json, ckpt/full_<update>.npz (the newest full checkpoint), DONE, DIVERGED or HALTED.
+Outputs in run.out: config.resolved.toml, config.json, provenance.json, run.jsonl, log.jsonl, ckpt/actor_<update>.npz
+(light checkpoints, every run.ckpt_every updates) with policy_spec.json, ckpt/full_<update>.npz (the newest full
+checkpoint), DONE, DIVERGED or HALTED.
 """
 
 import dataclasses
@@ -24,7 +25,7 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-from . import checkpoint, collector, critic as critic_mod, ema as ema_mod, targets as targets_mod
+from . import checkpoint, collector, critic as critic_mod, ema as ema_mod, provenance, targets as targets_mod
 from .optim.adam import adam
 from .optim.muon import muon, mup_scale
 from .schedules import critic_floor, lr_schedule, policy_schedule
@@ -523,12 +524,16 @@ class Trainer:
         nc = nc_total // ndev
         built = task.build({"batch_sizes": (n, nc) if use_collector else (n,)})
         env = built.env
-        rec = {"gpu": jax.devices()[0].device_kind, "num_gpus": ndev, "task": built.record,
+        gpu_kind = jax.devices()[0].device_kind
+        prov = provenance.collect(cfg, task=task, gpu=gpu_kind, num_gpus=ndev)
+        provenance.write(out, prov)
+        rec = {"gpu": gpu_kind, "num_gpus": ndev, "task": built.record, "provenance": prov,
                "start": time.strftime("%Y-%m-%dT%H:%M:%S"),
                "resume": str(self.resume) if self.resume else None,
                "budget": {"updates": cfg.run.updates, "hours": cfg.run.hours}}
         with open(out / "run.jsonl", "a") as f:
             f.write(json.dumps(rec) + "\n")
+        log(provenance.summary_line(prov))
         log(f"task {cfg.task.family}: {built.record.get('clips')} clips, {built.record.get('frames')} frames, "
             f"physics {built.record['physics'].get('backend')}; envs/update {n_total}"
             f"{f' ({ndev}x{n})' if dp else ''}; hist {env.obs.hist_dim} goal "
