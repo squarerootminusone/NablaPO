@@ -1,4 +1,4 @@
-"""TOML config loading: base chains, technique blocks, the merge order, --set overrides, validation and the resolved
+"""Config loading (YAML or TOML, by the file's ending): base chains, technique blocks, the merge order, --set overrides, validation and the resolved
 record.
 
 Merge order (each step overrides the previous ones):
@@ -15,6 +15,7 @@ Merge order (each step overrides the previous ones):
 import hashlib
 import json
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,13 +77,46 @@ def _flatten_table(t, prefix):
     return out
 
 
+def parse_text(text, name):
+    """The dict of a config text; `name` (its file name) decides the format: .yaml or .yml is YAML, anything else TOML.
+
+    YAML is read by the 1.2 rules that TOML files already follow: 6e-4 is a number (PyYAML's own rule wants 6.0e-4), only
+    true and false are booleans (on, off, yes and no stay words), and a key given twice is an error."""
+    if not str(name).endswith((".yaml", ".yml")):
+        return tomllib.loads(text)
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def mapping(loader, node, deep=False):
+        keys = [loader.construct_object(k, deep=True) for k, _ in node.value]
+        twice = sorted({str(k) for k in keys if keys.count(k) > 1})
+        if twice:
+            raise ConfigError(f"{name}: given twice: {twice} (line {node.start_mark.line + 1})")
+        return yaml.SafeLoader.construct_mapping(loader, node, deep=True)
+
+    drop = {"tag:yaml.org,2002:" + t for t in ("bool", "float", "int", "timestamp")}
+    Loader.yaml_implicit_resolvers = {c: [(t, r) for t, r in rs if t not in drop]
+                                      for c, rs in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+    for tag, rule, first in (("bool", r"true|false", "tf"), ("int", r"[-+]?(0|[1-9][0-9]*)", "-+0123456789"),
+                             ("float", r"[-+]?([0-9]+\.[0-9]*|\.[0-9]+|[0-9]+(?=[eE]))([eE][-+]?[0-9]+)?|[-+]?\.inf|\.nan",
+                              "-+0123456789.")):
+        Loader.add_implicit_resolver("tag:yaml.org,2002:" + tag, re.compile(rf"^(?:{rule})$"), list(first))
+    Loader.add_constructor("tag:yaml.org,2002:map", mapping)
+    data = yaml.load(text, Loader)
+    if not isinstance(data, dict):
+        raise ConfigError(f"{name}: not a mapping of sections")
+    return data
+
+
 def read_chain(path, seen=()):
     """[(path, data)] from the deepest base to `path` (a path or a `nablapo:` reference); a relative `base` is
     relative to the file that names it."""
     path = config_path(path).resolve()
     if path in seen:
         raise ConfigError(f"base cycle at {path}")
-    data = tomllib.loads(path.read_text())
+    data = parse_text(path.read_text(), path.name)
     unknown = set(data) - TOP_KEYS
     if unknown:
         raise ConfigError(f"{path}: unknown top-level keys {sorted(unknown)}")
@@ -119,10 +153,12 @@ def shipped_configs():
 
 def config_path(ref):
     """The file of a config reference: `nablapo:<path>` is <path> under shipped_configs() (for example
-    `nablapo:paper/nablamimic_arxiv_v2/lafan1_tracking.toml`), anything else a file path."""
+    `nablapo:paper/nablamimic_arxiv_v2/lafan1_tracking.toml`), anything else a file path. A .toml file that is gone but
+    has a .yaml of the same name next to it is that one (runs recorded before their configs moved to YAML)."""
     s = str(ref)
     if not s.startswith(SHIPPED):
-        return Path(ref)
+        p = Path(ref)
+        return p.with_suffix(".yaml") if p.suffix == ".toml" and not p.exists() and p.with_suffix(".yaml").exists() else p
     p = shipped_configs() / s[len(SHIPPED):]
     if not p.is_file():
         raise ConfigError(f"{s}: no such shipped config ({p})")
@@ -285,7 +321,7 @@ def validate(secs):
 
 
 def load_config(path, overrides=(), extensions=True):
-    """The validated Config of a TOML file."""
+    """The validated Config of a config file."""
     return resolve(path, overrides, extensions).config
 
 
@@ -338,4 +374,4 @@ def as_flat(cfg):
 
 
 __all__ = ["Config", "Resolved", "resolve", "load_config", "write_record", "dump_toml", "ConfigError", "as_flat",
-           "config_path", "shipped_configs"]
+           "config_path", "parse_text", "shipped_configs"]

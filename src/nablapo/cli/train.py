@@ -1,4 +1,4 @@
-"""nablapo-train: train from a TOML config.
+"""nablapo-train: train from a YAML or TOML config.
 
   nablapo-train CONFIG --out DIR [--set section.key=value ...]
   nablapo-train --out DIR --resume latest [--set run.updates=N run.hours=H]
@@ -14,8 +14,8 @@ from pathlib import Path
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="nablapo-train", description="Train a policy from a TOML config.")
-    ap.add_argument("config", nargs="?", help="TOML config (not with --resume)")
+    ap = argparse.ArgumentParser(prog="nablapo-train", description="Train a policy from a YAML or TOML config.")
+    ap.add_argument("config", nargs="?", help="YAML or TOML config (not with --resume)")
     ap.add_argument("--out", required=True, help="output directory")
     ap.add_argument("--set", nargs="+", default=[], metavar="KEY=VALUE", help="overrides, e.g. run.seed=1")
     ap.add_argument("--resume", default=None, help="'latest' (the newest full checkpoint in OUT/ckpt) or a path")

@@ -4,7 +4,6 @@ with provenance (library version, config hash, checkpoint hash, simulator, GPU).
 import hashlib
 import json
 import time
-import tomllib
 from pathlib import Path
 
 PROTOCOL_KEYS = {"name", "help", "family", "physics", "solver_iterations", "precision", "starts", "seed",
@@ -14,13 +13,13 @@ PROTOCOL_KEYS = {"name", "help", "family", "physics", "solver_iterations", "prec
 
 def load_protocol(name_or_path, configs_root=None):
     """A protocol of configs/eval/ by name, or a path or `nablapo:eval/<name>.toml` reference."""
-    from ..config.loader import config_path
+    from ..config.loader import config_path, parse_text
     p = config_path(name_or_path)
     if not p.suffix:
         from ..config.loader import configs_root as root
         p = (Path(configs_root) if configs_root else root(None)) / "eval" / f"{name_or_path}.toml"
     text = p.read_text()
-    proto = tomllib.loads(text)
+    proto = parse_text(text, p.name)
     unknown = set(proto) - PROTOCOL_KEYS
     if unknown:
         raise ValueError(f"{p}: unknown protocol keys {sorted(unknown)}")

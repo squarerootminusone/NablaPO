@@ -19,7 +19,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 # The policy loader (nablapo.policy) needs NumPy only; training needs the jax extra and a physics backend.
-dependencies = ["numpy>=2.0"]
+dependencies = ["numpy>=2.0", "pyyaml>=6.0"]
 
 [project.optional-dependencies]
 # Exact pins where an ABI or file format forces them: the JAX version the engine's FFI is built for, and the MuJoCo

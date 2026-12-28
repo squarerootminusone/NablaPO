@@ -6,6 +6,9 @@ possible.
 
 ## Unreleased: this fork (`squarerootminusone/NablaPO`)
 
+- Configs and evaluation protocols may be YAML (`.yaml`, `.yml`) as well as TOML, also as each other's `base`; numbers and
+  booleans read as in TOML (`6e-4` is a number, `on` a word). A `.toml` path whose file is now `.yaml` still resolves. Needs
+  PyYAML.
 - Native multi-GPU `jax.pmap` data parallelism (`dp` axis), compatible with all performance optimizations.
 - Performance optimizations: TF32 Muon Newton-Schulz orthogonalization (`learner.optim.muon_precision`, default
   `"tf32"`, with `"bf16"` for true `BF16_BF16_F32` and legacy alias `"bfloat16"`), optional `learner.window.unroll`,

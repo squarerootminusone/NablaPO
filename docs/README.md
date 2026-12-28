@@ -4,7 +4,7 @@
 |---|---|
 | [installation.md](installation.md) | environment, simulators, data, GPU memory |
 | [demos.md](demos.md) | the demo configs and their results |
-| [configuration.md](configuration.md) | TOML configs, technique blocks, `--set`, every option with its default |
+| [configuration.md](configuration.md) | YAML and TOML configs, technique blocks, `--set`, every option with its default |
 | [tasks.md](tasks.md) | the task interface: writing a task |
 | [tracking.md](tracking.md) | motion tracking on the G1 (LAFAN1) |
 | [joystick.md](joystick.md) | velocity commands on the G1 |

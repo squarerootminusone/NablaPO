@@ -193,3 +193,52 @@ def test_packaged_fallback(tmp_path, monkeypatch):
     (packaged / "tech" / "actor_ema.toml").unlink()
     with pytest.raises(ConfigError, match="actor_ema"):
         resolve(ext)
+
+
+def test_yaml_reads_as_toml(tmp_path):
+    """The same config in both formats gives the same values, types included, and either may be the other's base."""
+    from nablapo.config.loader import parse_text
+    toml = parse_text(textwrap.dedent("""
+        base = "x.toml"
+        techniques = []
+        [task]
+        family = "tracking"
+        word = "on"
+        sci = 6e-4
+        neg = -1.5
+        whole = 3
+        flag = true
+        date = "2026-12-28"
+        [learner.critic]
+        hidden = [512, 256]
+        lr = 1e-08
+    """), "a.toml")
+    text = textwrap.dedent("""
+        base: x.toml
+        techniques: []
+        task:
+          family: tracking
+          word: on
+          sci: 6e-4
+          neg: -1.5
+          whole: 3
+          flag: true
+          date: 2026-12-28
+        learner:
+          critic:
+            hidden: [512, 256]
+            lr: 1e-08
+    """)
+    yaml = parse_text(text, "a.yaml")
+    assert yaml == toml
+    assert [type(v) for v in yaml["task"].values()] == [type(v) for v in toml["task"].values()]
+    with pytest.raises(ConfigError, match="given twice"):
+        parse_text("task:\n  a: 1\n  a: 2\n", "b.yaml")
+
+
+def test_yaml_base_and_moved_file(root):
+    """A YAML config on a TOML base; the old .toml name of a config that is .yaml now."""
+    (root / "base.toml").write_text('[task]\nfamily = "tracking"\n[learner.critic]\nlam = 0.5\n')
+    (root / "run.yaml").write_text("base: base.toml\nlearner:\n  window:\n    horizon: 7\n")
+    c = resolve(root / "run.toml").config
+    assert (c.learner.critic.lam, c.learner.window.horizon) == (0.5, 7)

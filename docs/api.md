@@ -106,7 +106,7 @@ and may change in any release.
 
 | Name | What |
 |---|---|
-| `nablapo.config.resolve(path, overrides=(), extensions=True)` | resolve a TOML config; returns `Resolved` (config, values, layers, techniques) |
+| `nablapo.config.resolve(path, overrides=(), extensions=True)` | resolve a YAML or TOML config; returns `Resolved` (config, values, layers, techniques) |
 | `nablapo.config.load_config(path, overrides=(), extensions=True)` | the validated `Config` |
 | `nablapo.config.write_record(resolved, out_dir)` | write `config.resolved.toml` and `config.json` |
 | `nablapo.config.Config`, `Resolved` | the validated config (one dataclass per section); the resolution record (values, layers, techniques) |
