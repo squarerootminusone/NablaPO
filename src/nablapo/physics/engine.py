@@ -5,19 +5,11 @@ import numpy as np
 
 
 def select(model, engine):
-    """Route `model` to NablaEngine's forest or tree engine (NablaEngine >= 1.0; earlier releases have only the tree
-    engine, which "tree" then accepts)."""
-    try:
-        from nablaengine import engines
-    except ImportError:
-        if engine != "tree":
-            raise ValueError(f"this NablaEngine has only the tree engine (asked for {engine!r})") from None
-        return
-    if engine == "tree":
-        engines.prefer_tree(model)
-    elif engines.choice() == "tree":  # forest is the default route; $DK_ENGINE=tree would override it
-        raise ValueError("task.engine = forest but $DK_ENGINE=tree")
-    # (engines.prefer_forest is not used: it would also drop the G1's COM-offset body, which the DR terms use)
+    """Check task.engine for `model`: NablaEngine has only the forest engine since 28 Dec 2026 (the tree engine of the
+    paper's configs was removed)."""
+    if engine != "forest":
+        raise ValueError(f"task.engine = {engine!r}: NablaEngine has only the forest engine (the tree engine was removed)")
+    # (topology.no_com_body is not used: it would also drop the G1's COM-offset body, which the DR terms use)
 
 
 def make(model, sizes, dr_pairs, dr_body, normal=3, clamp_kv=0, engine="forest"):

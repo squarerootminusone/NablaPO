@@ -122,7 +122,7 @@ class TerrainTask(Task):
     def init_engine(self, m, geom):
         """The process's NablaEngine terrain build for model m and the terrain uploaded (once per process)."""
         from nablaengine import jax_ffi
-        from nablaengine.terrain import TerrainConfig as EngineTerrain
+        from nablaengine.contact.terrain import TerrainConfig as EngineTerrain
 
         from ...physics.engine import select
         cfg = self.cfg

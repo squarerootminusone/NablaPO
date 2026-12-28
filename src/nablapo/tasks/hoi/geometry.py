@@ -29,7 +29,7 @@ def object_spec(model, geom):
     engine has it, else from the model arrays."""
     import numpy as np
     try:
-        from nablaengine.object_geometry import ObjectGeometry
+        from nablaengine.queries.object_geometry import ObjectGeometry
         og = ObjectGeometry(model, geoms=[geom], faces=False, floor=None)
         return ObjectSpec(np.asarray(og.size[0], np.float32), np.asarray(og.pos[0], np.float32),
                           np.asarray(og.rot[0], np.float32), np.zeros(6, np.int32))

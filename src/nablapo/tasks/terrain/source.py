@@ -73,8 +73,8 @@ class Geometry:
                 np.concatenate([self.box_class[keep], self.visual_class]))
 
     def engine_terrain(self, sensor=False):
-        """The collision scene (or with sensor=True the sensor scene) as a nablaengine.terrain.Terrain."""
-        from nablaengine.terrain import Terrain
+        """The collision scene (or with sensor=True the sensor scene) as a nablaengine.contact.terrain.Terrain."""
+        from nablaengine.contact.terrain import Terrain
         boxes = self.sensor_boxes()[0] if sensor else self.boxes
         return Terrain(boxes=np.asarray(boxes, np.float64), hf_head=self.hf_head, hf_int=self.hf_int,
                        hf_data=self.hf_data)
